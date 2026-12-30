@@ -1,49 +1,5 @@
 use super::*;
-
-// ECDICT puts part-of-speech and subject markers at the beginning of a line.
-// Leave unrecognized abbreviations and the original copyable text intact.
-fn split_label(line: &str) -> (&str, &str) {
-    let line = line.trim();
-    if line.starts_with('[')
-        && let Some((domain, rest)) = line.split_once(']')
-        && domain.chars().count() <= 5
-        && !rest.trim().is_empty()
-    {
-        return (&line[1..domain.len()], rest.trim_start());
-    }
-    if let Some((tag, rest)) = line.split_once(char::is_whitespace)
-        && matches!(
-            tag,
-            "n." | "v."
-                | "vi."
-                | "vt."
-                | "a."
-                | "adj."
-                | "ad."
-                | "adv."
-                | "prep."
-                | "pron."
-                | "conj."
-                | "art."
-                | "interj."
-                | "int."
-                | "num."
-                | "abbr."
-                | "aux."
-                | "pl."
-                | "phr."
-                | "det."
-                | "pref."
-                | "suf."
-                | "web."
-                | "modal."
-                | "vbl."
-        )
-    {
-        return (tag, rest.trim_start());
-    }
-    ("", line)
-}
+use light_dict::dictionary::split_label;
 
 fn short(text: &str, limit: usize) -> String {
     let mut width = 0;

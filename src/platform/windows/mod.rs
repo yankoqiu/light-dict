@@ -1,5 +1,7 @@
 mod capture;
 mod mouse;
+mod overlay;
+mod recognizer;
 mod selection;
 use crate::{Result, pick::*, speech::Accent};
 pub use capture::{recognize, worker};

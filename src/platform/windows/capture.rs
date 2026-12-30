@@ -1,6 +1,9 @@
+use super::recognizer::{Recognizer, line_bounds, single_line};
 use crate::{Result, ocr_worker::checked_len, pick::*, platform::Gesture, region::crop};
+use std::cell::OnceCell;
 use std::{
     io::{self, Read, Write},
+    os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     ptr::null_mut,
     sync::{Mutex, mpsc},
@@ -15,9 +18,14 @@ use windows::{
 };
 use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 const ERR: &str = "本机识别失败，请检查 OCR 语言包与应用包标识，或手动输入";
-const EMPTY: &str = "未命中文字，请重新选择或手动输入";
+const EMPTY: &str = "没有识别到文字，请重新框选或手动输入";
 
-pub fn recognize(g: Gesture, id: u64, current: &std::sync::atomic::AtomicU64) -> Result<String> {
+pub fn recognize(
+    g: Gesture,
+    id: u64,
+    current: &std::sync::atomic::AtomicU64,
+    ready: impl FnOnce(),
+) -> Result<String> {
     let (r, point) = match g {
         Gesture::Pick(p) => {
             let (tx, rx) = mpsc::sync_channel(1);
@@ -48,6 +56,12 @@ pub fn recognize(g: Gesture, id: u64, current: &std::sync::atomic::AtomicU64) ->
         return Err("已取消");
     }
     let pixels = grab(r)?;
+    if point.is_none() {
+        ready();
+    }
+    if current.load(std::sync::atomic::Ordering::Acquire) != id {
+        return Err("已取消");
+    }
     let header = [
         id,
         r.width() as u64,
@@ -146,6 +160,7 @@ fn send(header: [u64; 5], pixels: &[u8]) -> Result<Output> {
     if slot.is_none() {
         let child = Command::new(std::env::current_exe().map_err(|_| ERR)?)
             .arg("--ocr-worker")
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW, even for console builds.
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -215,8 +230,9 @@ pub fn worker() {
             }
         }
     });
+    let recognizer = OnceCell::new();
     while let Ok((h, pixels)) = rx.recv_timeout(Duration::from_secs(30)) {
-        let result = ocr(h, pixels)
+        let result = ocr(h, pixels, &recognizer)
             .ok()
             .and_then(|v| serde_json::to_vec(&v).ok())
             .unwrap_or_default();
@@ -231,16 +247,51 @@ pub fn worker() {
         }
     }
 }
-fn ocr([id, w, h, _, pick]: [u64; 5], pixels: Vec<u8>) -> windows::core::Result<Output> {
+// A short line can be too small for the local OCR engine even when it is
+// legible. Add breathing room using the crop's own background. Never read
+// outside the selection or change the coordinate system used by Alt+click.
+fn prepare_region(w: u32, h: u32, pixels: Vec<u8>, max: u32) -> (u32, u32, Vec<u8>) {
+    use image::{
+        RgbaImage,
+        imageops::{self, FilterType},
+    };
+    if h > 220 || w > 1600 || w * 2 + 32 > max || h * 2 + 32 > max {
+        return (w, h, pixels);
+    }
+    // BGRA channel order is preserved by the channel-independent resize.
+    let input = RgbaImage::from_raw(w, h, pixels).expect("validated BGRA dimensions");
+    let (sw, sh) = (w * 2, h * 2);
+    let scaled = imageops::resize(&input, sw, sh, FilterType::CatmullRom);
+    let width = (sw + 32).max(80).min(max);
+    let height = (sh + 32).max(72).min(max);
+    let mut output = RgbaImage::from_pixel(width, height, *input.get_pixel(0, 0));
+    imageops::replace(
+        &mut output,
+        &scaled,
+        ((width - sw) / 2).into(),
+        ((height - sh) / 2).into(),
+    );
+    (width, height, output.into_raw())
+}
+
+fn ocr(
+    [id, w, h, _, pick]: [u64; 5],
+    pixels: Vec<u8>,
+    recognizer: &OnceCell<Option<Recognizer>>,
+) -> windows::core::Result<Output> {
     let max = OcrEngine::MaxImageDimension()? as u64;
     if w > max || h > max {
         return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
             -1,
         )));
     }
+    let (w, h, pixels) = if pick == 0 {
+        prepare_region(w as u32, h as u32, pixels, max as u32)
+    } else {
+        (w as u32, h as u32, pixels)
+    };
     let writer = DataWriter::new()?;
     writer.WriteBytes(&pixels)?;
-    drop(pixels);
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
         &writer.DetachBuffer()?,
         BitmapPixelFormat::Bgra8,
@@ -258,27 +309,105 @@ fn ocr([id, w, h, _, pick]: [u64; 5], pixels: Vec<u8>) -> windows::core::Result<
     bitmap.Close()?;
     let mut words = vec![];
     let mut lines = vec![];
-    for line in data.Lines()? {
-        if pick == 1 {
-            for word in line.Words()? {
-                let b = word.BoundingRect()?;
-                words.push(Word {
-                    text: word.Text()?.to_string(),
-                    bounds: Rect::new(
-                        b.X as i32,
-                        b.Y as i32,
-                        (b.X + b.Width).ceil() as i32,
-                        (b.Y + b.Height).ceil() as i32,
-                    ),
-                });
-            }
-        } else {
-            lines.push(line.Text()?.to_string());
+    let detected = data.Lines()?;
+    let band = if pick == 0 && detected.Size()? <= 1 {
+        single_line(&pixels, w, h)
+    } else {
+        None
+    };
+    let refine = |rect| {
+        recognizer
+            .get_or_init(|| Recognizer::new().ok())
+            .as_ref()?
+            .read(&pixels, w, h, rect)
+            .map(|text| crate::region::clean_line(&text))
+    };
+    for line in detected {
+        for word in line.Words()? {
+            let b = word.BoundingRect()?;
+            words.push(Word {
+                text: word.Text()?.to_string(),
+                bounds: Rect::new(
+                    b.X as i32,
+                    b.Y as i32,
+                    (b.X + b.Width).ceil() as i32,
+                    (b.Y + b.Height).ceil() as i32,
+                ),
+            });
         }
+        if pick == 0 {
+            let text = line.Text()?.to_string();
+            // Bound the extra work on long documents. Keep native OCR for
+            // unsupported systems, uncertain results, and excess lines.
+            let improved = if lines.len() < 16 {
+                band.or_else(|| line_bounds(&words)).and_then(refine)
+            } else {
+                None
+            };
+            lines.push(improved.unwrap_or_else(|| assemble_line(&text, &words)));
+            words.clear();
+        }
+    }
+    if lines.is_empty()
+        && let Some(text) = band.and_then(refine)
+    {
+        lines.push(text);
     }
     Ok(Output {
         id,
         text: lines.join("\n"),
         words,
     })
+}
+
+// The Chinese engine sometimes splits Latin runs into multiple tokens.
+// Trust its full text when token spacing is ambiguous or the line is rotated.
+fn assemble_line(text: &str, words: &[Word]) -> String {
+    if words.len() < 2 || !text.split(' ').eq(words.iter().map(|w| w.text.as_str())) {
+        return crate::region::clean_line(text);
+    }
+    let mut out = words[0].text.clone();
+    for pair in words.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let gap = b.bounds.left - a.bounds.right;
+        let height = a.bounds.height().max(b.bounds.height()) as i32;
+        let letter = |c: char| c.is_ascii_alphabetic();
+        if gap < 0 || gap * 5 > height || !a.text.ends_with(letter) || !b.text.starts_with(letter) {
+            out.push(' ');
+        }
+        out.push_str(&b.text);
+    }
+    crate::region::clean_line(&out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserve_word_boundaries_when_repairing_fragmented_english() {
+        let word = |s: &str, x, w| Word {
+            text: s.into(),
+            bounds: Rect::new(x, 0, x + w, 20),
+        };
+        let words = [
+            word("next", 0, 42),
+            word("cha", 52, 32),
+            word("pter", 87, 46),
+        ];
+        assert_eq!(assemble_line("next cha pter", &words), "next chapter");
+        assert_eq!(assemble_line("next chapter!", &words), "next chapter!");
+    }
+
+    #[test]
+    fn tight_regions_get_padding_from_their_own_pixels() {
+        let source = [44, 21, 10, 255].repeat(90 * 18);
+        let (w, h, bgra) = prepare_region(90, 18, source.clone(), 4096);
+        assert_eq!((w, h), (212, 72));
+        assert_eq!(bgra.len(), (w * h * 4) as usize);
+        assert_eq!(bgra[..4], source[..4]);
+        assert_eq!(
+            prepare_region(90, 18, source.clone(), 100),
+            (90, 18, source)
+        );
+    }
 }

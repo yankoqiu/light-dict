@@ -1,0 +1,22 @@
+[
+    {"width": 182, "height": 18, "size": 12, "text": "Read the next chapter."},
+    {"width": 92, "height": 19, "size": 13, "text": "morning"},
+    {"width": 460, "height": 46, "size": 20, "text": "Reading gives us somewhere to go."},
+    {"width": 460, "height": 46, "size": 20, "text": "今天是个好天气。"},
+    {"width": 460, "height": 46, "size": 20, "text": "Read the next chapter. 第三章"},
+    {"width": 456, "height": 46, "size": 20, "text": "Dark mode works here.", "dark": true},
+    {"width": 550, "height": 50, "size": 26, "text": "statistics, electrical engineering"},
+    {"width": 455, "height": 42, "size": 22, "text": "statistics, electrical engineering", "font": "Segoe UI"},
+    {"width": 403, "height": 32, "size": 18, "text": "statistics, electrical engineering", "font": "Arial"},
+    {"width": 303, "height": 22, "size": 14, "text": "statistics, electrical engineering", "font": "Times New Roman"},
+    {"width": 328, "height": 28, "size": 16, "text": "statistics, electrical engineering"},
+    {"width": 367, "height": 32, "size": 18, "text": "physics, mathematics, statistics"},
+    {"width": 543, "height": 39, "size": 24, "text": "science, and economics."},
+    {"width": 563, "height": 53, "size": 26, "text": "New user registration has reopened."},
+    {"width": 540, "height": 40, "size": 21, "text": "Materials on this site are not peer-reviewed."},
+    {"width": 477, "height": 42, "size": 21, "text": "arXiv is a free distribution service."},
+    {"width": 530, "height": 42, "size": 22, "text": "中文标点，英文标点。"},
+    {"width": 332, "height": 28, "size": 17, "text": "Hello, world! How are you?"},
+    {"width": 310, "height": 30, "size": 18, "text": "OpenAI, HTTP and GPUI"},
+    {"width": 315, "height": 36, "size": 18, "text": "3.14, 1,024.00 and 20%"}
+]

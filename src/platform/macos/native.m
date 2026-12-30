@@ -18,42 +18,95 @@ static bool consumed;
 static NSPoint start;
 static bool selecting;
 
+static NSColor *selectionColor;
+static NSString *retryHint;
+
+static void hintPill(NSRect bounds, NSString *text) {
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:bounds xRadius:11 yRadius:11];
+    [[NSColor colorWithSRGBRed:0.10 green:0.14 blue:0.20 alpha:0.98] setFill];
+    [path fill];
+    NSDictionary *attrs = @{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
+                            NSForegroundColorAttributeName:NSColor.whiteColor};
+    NSSize size = [text sizeWithAttributes:attrs];
+    [text drawAtPoint:NSMakePoint(NSMidX(bounds)-size.width/2,NSMidY(bounds)-size.height/2)
+        withAttributes:attrs];
+}
+
 @interface LDMask : NSView
 @end
 @implementation LDMask
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:NSCursor.crosshairCursor];
+}
+- (void)mouseMoved:(NSEvent *)e {
+    [NSCursor.crosshairCursor set];
+    self.needsDisplay = YES;
+}
 - (void)mouseDown:(NSEvent *)e {
     start = NSEvent.mouseLocation;
     selecting = true;
+    retryHint = nil;
     self.needsDisplay = YES;
 }
 - (void)mouseDragged:(NSEvent *)e { self.needsDisplay = YES; }
-- (void)rightMouseDown:(NSEvent *)e { emit(0,0,0,0,0); }
+- (void)rightMouseDown:(NSEvent *)e { selecting=false; emit(0,0,0,0,0); }
 - (void)mouseUp:(NSEvent *)e {
     if (!selecting) return;
     selecting = false;
     NSPoint a = flipped(start), b = flipped(NSEvent.mouseLocation);
-    emit(fabs(a.x-b.x)>2 && fabs(a.y-b.y)>2 ? 2 : 0,a.x,a.y,b.x,b.y);
+    CGFloat w=fabs(a.x-b.x), h=fabs(a.y-b.y);
+    if (w<6 || h<6 || w*h>16000000) {
+        retryHint = w*h>16000000 ? @"选区过大，请缩小范围" : @"选区太小，请重新拖动";
+        self.needsDisplay = YES;
+        return;
+    }
+    emit(2,a.x,a.y,b.x,b.y);
 }
 - (void)drawRect:(NSRect)dirty {
-    [[NSColor colorWithWhite:0 alpha:0.3] setFill];
-    NSRectFill(self.bounds);
-    if (selecting) {
-        NSPoint a = [mask convertPointFromScreen:start];
-        NSPoint b = [mask convertPointFromScreen:NSEvent.mouseLocation];
-        NSRect r = NSMakeRect(fmin(a.x,b.x), fmin(a.y,b.y), fabs(a.x-b.x), fabs(a.y-b.y));
-        [[NSColor colorWithWhite:1 alpha:0.01] setFill];
-        NSRectFillUsingOperation(r, NSCompositingOperationCopy);
-        [NSColor.systemTealColor setStroke];
-        NSFrameRect(r);
+    [[NSColor colorWithSRGBRed:0.06 green:0.10 blue:0.19 alpha:0.34] setFill];
+    NSRectFillUsingOperation(self.bounds,NSCompositingOperationCopy);
+    NSPoint cursor = NSEvent.mouseLocation;
+    NSPoint b = [mask convertPointFromScreen:cursor];
+    NSRect screen = self.bounds;
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSPointInRect(cursor,s.frame)) {screen = [mask convertRectFromScreen:s.frame];break;}
+    }
+    if (!selecting) {
+        CGFloat x=NSMidX(screen)-143, y=NSMaxY(screen)-66;
+        if (fabs(b.x-NSMidX(screen))<167 && b.y>NSMaxY(screen)-90) y=NSMinY(screen)+26;
+        hintPill(NSMakeRect(x,y,286,40),[NSString stringWithFormat:@"%@     │     Esc 取消",
+            retryHint ?: @"拖动框选文字，松开识别"]);
+        return;
+    }
+    NSPoint a = [mask convertPointFromScreen:start];
+    NSRect r = NSMakeRect(fmin(a.x,b.x), fmin(a.y,b.y), fabs(a.x-b.x), fabs(a.y-b.y));
+    [[NSColor colorWithWhite:0 alpha:0.01] setFill];
+    NSRectFillUsingOperation(r,NSCompositingOperationCopy);
+    [selectionColor setFill];
+    NSFrameRectWithWidth(NSInsetRect(r,-2,-2),2);
+    [NSColor.whiteColor setFill];
+    for (int i=0;i<4;++i) {
+        CGFloat x=(i&1)?NSMaxX(r):NSMinX(r)-3, y=(i&2)?NSMaxY(r):NSMinY(r)-3;
+        NSRectFill(NSMakeRect((i&1)?x-8:x,y,11,3));
+        NSRectFill(NSMakeRect(x,(i&2)?y-8:y,3,11));
+    }
+    CGFloat x=MAX(NSMinX(screen),MIN(NSMinX(r),NSMaxX(screen)-190));
+    CGFloat y=NSMinY(r)-40;
+    if (y<NSMinY(screen)) y=NSMaxY(r)+10;
+    if (y+30<=NSMaxY(screen)) {
+        NSString *state = r.size.width<6 || r.size.height<6 || r.size.width*r.size.height>16000000 ? @"调整范围":@"松开识别";
+        hintPill(NSMakeRect(x,y,190,30),[NSString stringWithFormat:@"%.0f × %.0f    │    %@",r.size.width,r.size.height,state]);
     }
 }
 @end
-void ld_select(bool on) {
+void ld_select(bool on,unsigned int color) {
     [mask orderOut:nil];
     mask = nil;
     selecting = false;
     if (!on) return;
+    retryHint = nil;
+    selectionColor = [NSColor colorWithSRGBRed:((color>>16)&255)/255.0 green:((color>>8)&255)/255.0 blue:(color&255)/255.0 alpha:1];
     NSRect total = NSScreen.screens.firstObject.frame;
     for (NSScreen *s in NSScreen.screens) total = NSUnionRect(total,s.frame);
     mask = [[NSPanel alloc] initWithContentRect:total
@@ -61,6 +114,8 @@ void ld_select(bool on) {
         backing:NSBackingStoreBuffered defer:NO];
     mask.level = NSScreenSaverWindowLevel;
     mask.opaque = NO;
+    mask.acceptsMouseMovedEvents = YES;
+    mask.hasShadow = NO;
     mask.hidesOnDeactivate = NO;
     mask.backgroundColor = NSColor.clearColor;
     mask.contentView = [[LDMask alloc] initWithFrame:mask.contentView.bounds];
@@ -71,16 +126,32 @@ void ld_set_floating(void *view, bool floating) {
     window.hidesOnDeactivate = NO;
     window.level = floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
 }
-void ld_card(void *view, int x, int y) {
+void ld_card(void *view, int x, int y, int width, int height) {
     NSWindow *card = ((__bridge NSView *)view).window;
     if (!card) return;
-    NSPoint p = flipped(NSMakePoint(x,y));
+    NSPoint p = flipped(NSMakePoint(x+width/2,y+height/2));
     for (NSScreen *screen in NSScreen.screens) {
         if (!NSPointInRect(p,screen.frame)) continue;
         NSRect r = screen.visibleFrame;
         NSSize s = card.frame.size;
         CGFloat left = p.x+14+s.width <= NSMaxX(r) ? p.x+14 : p.x-14-s.width;
         CGFloat top = p.y-14-s.height >= NSMinY(r) ? p.y-14 : p.y+14+s.height;
+        if (width>0) {
+            NSPoint a=flipped(NSMakePoint(x,y));
+            NSRect source=NSIntersectionRect(NSMakeRect(a.x,a.y-height,width,height),screen.frame);
+            left=NSMinX(source);
+            top=NSMinY(source)-10;
+            if (top-s.height<NSMinY(r)) {
+                if (NSMaxY(source)+10+s.height<=NSMaxY(r)) top=NSMaxY(source)+10+s.height;
+                else if (NSMaxX(source)+10+s.width<=NSMaxX(r)) {
+                    left=NSMaxX(source)+10;
+                    top=NSMaxY(source);
+                } else if (NSMinX(source)-10-s.width>=NSMinX(r)) {
+                    left=NSMinX(source)-10-s.width;
+                    top=NSMaxY(source);
+                }
+            }
+        }
         [card setFrameTopLeftPoint:NSMakePoint(MAX(NSMinX(r),MIN(left,NSMaxX(r)-s.width)),
             MIN(NSMaxY(r),MAX(top,NSMinY(r)+s.height)))];
         break;
@@ -131,7 +202,7 @@ bool ld_authorize(void) {
     return false;
 }
 void ld_stop(void) {
-    ld_select(false);
+    ld_select(false,0);
     if (source) {
         CFRunLoopRemoveSource(CFRunLoopGetMain(),source,kCFRunLoopCommonModes);
         CFRelease(source); source = NULL;
@@ -298,7 +369,12 @@ char *ld_recognize(int x,int y,int w,int h,bool pick) {
             CGRect frame = CGDisplayBounds(d.displayID);
             CGRect clip = CGRectIntersection(area,frame);
             if (CGRectIsEmpty(clip)) continue;
-            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:d excludingWindows:@[]];
+            // Do not include the app's progress panel in a slow screen capture.
+            NSMutableArray *ignored = [NSMutableArray array];
+            for (SCWindow *window in content.windows)
+                if (window.owningApplication.processID==NSProcessInfo.processInfo.processIdentifier)
+                    [ignored addObject:window];
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:d excludingWindows:ignored];
             SCStreamConfiguration *config = [SCStreamConfiguration new];
             config.sourceRect = CGRectOffset(clip,-frame.origin.x,-frame.origin.y);
             config.width = ceil(clip.size.width*filter.pointPixelScale);

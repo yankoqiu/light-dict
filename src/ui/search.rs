@@ -33,37 +33,6 @@ impl Panel {
         }
         cx.notify()
     }
-    fn pin_action(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let c = palette(cx);
-        let floating = self.floating;
-        row()
-            .id("pin")
-            .size(px(28.))
-            .justify_center()
-            .flex_shrink_0()
-            .rounded_lg()
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(c.tint)))
-            .child(icon(
-                Glyph::Pin,
-                17.,
-                if floating { c.accent } else { c.muted },
-            ))
-            .tooltip(move |w, cx| {
-                gpui_component::tooltip::Tooltip::new(if floating {
-                    "取消置顶"
-                } else {
-                    "窗口置顶"
-                })
-                .build(w, cx)
-            })
-            .on_click(cx.listener(|p, _, w, cx| {
-                p.floating = !p.floating;
-                p.apply_floating(w, cx);
-                cx.notify()
-            }))
-    }
-
     pub(super) fn editor_field(&self, cx: &App) -> Div {
         let c = palette(cx);
         // The submit-on-enter action propagates after it emits PressEnter.
@@ -221,20 +190,7 @@ impl Panel {
                         "设置",
                         cx,
                         Panel::show_settings,
-                    ))
-                    .child(action(
-                        "copy-source",
-                        Glyph::Copy,
-                        "复制原文",
-                        cx,
-                        |p, _, cx| {
-                            let value = p.input.read(cx).value();
-                            if !value.is_empty() {
-                                p.copy(value.to_string(), cx)
-                            }
-                        },
-                    ))
-                    .child(self.pin_action(cx)),
+                    )),
             )
     }
     pub(super) fn escape_key(&self, label: &'static str, cx: &Context<Self>) -> Stateful<Div> {

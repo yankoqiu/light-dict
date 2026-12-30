@@ -3,6 +3,8 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_DESKTOP").is_some() {
         println!("cargo:rerun-if-changed=assets/icon.rc");
         println!("cargo:rerun-if-changed=assets/light-dict.ico");
+        println!("cargo:rerun-if-changed=assets/ocr/LICENSE.txt");
+        println!("cargo:rerun-if-changed=assets/ocr/NOTICE.txt");
         embed_resource::compile_for("assets/icon.rc", ["light-dict"], embed_resource::NONE)
             .manifest_required()
             .expect("compile LightDict application icon");

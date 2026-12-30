@@ -1,7 +1,7 @@
 use crate::{
     Result,
     pick::{Point, Rect},
-    platform::Gesture,
+    platform::{CardAnchor, Gesture},
     speech::Accent,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -13,8 +13,8 @@ unsafe extern "C" {
     fn ld_watch(send: extern "C" fn(i32, i32, i32, i32, i32));
     fn ld_stop();
     fn ld_authorize() -> bool;
-    fn ld_select(on: bool);
-    fn ld_card(view: *mut c_void, x: i32, y: i32);
+    fn ld_select(on: bool, color: u32);
+    fn ld_card(view: *mut c_void, x: i32, y: i32, width: i32, height: i32);
     fn ld_set_floating(view: *mut c_void, floating: bool);
     fn ld_read() -> *mut c_char;
     fn ld_selection_target() -> i32;
@@ -48,18 +48,27 @@ pub fn watch(tx: async_channel::Sender<Gesture>) -> Result<Hook> {
 pub fn authorize() -> bool {
     unsafe { ld_authorize() }
 }
-pub fn select(active: bool) -> Result<()> {
-    unsafe { ld_select(active) };
+pub fn select(active: bool, color: u32) -> Result<()> {
+    unsafe { ld_select(active, color) };
     Ok(())
 }
-pub fn card(window: &gpui::Window, p: Point) {
+pub fn card(window: &gpui::Window, p: CardAnchor) {
     if let Ok(handle) = HasWindowHandle::window_handle(window)
         && let RawWindowHandle::AppKit(h) = handle.as_raw()
     {
-        unsafe { ld_card(h.ns_view.as_ptr(), p.x, p.y) }
+        let (x, y, width, height) = match p {
+            CardAnchor::Word(p) => (p.x, p.y, 0, 0),
+            CardAnchor::Region(r) => (r.left, r.top, r.width() as i32, r.height() as i32),
+        };
+        unsafe { ld_card(h.ns_view.as_ptr(), x, y, width, height) }
     }
 }
-pub fn resize_card(w: &mut gpui::Window, p: Point, size: gpui::Size<gpui::Pixels>) {
+pub fn resize_card(
+    w: &mut gpui::Window,
+    p: CardAnchor,
+    size: gpui::Size<gpui::Pixels>,
+    _cx: &mut gpui::App,
+) {
     w.resize(size);
     w.on_next_frame(move |w, _| card(w, p));
 }
@@ -104,7 +113,15 @@ pub fn speak(word: &str, a: Accent) -> Result<()> {
         Err("缺少相应系统语音")
     }
 }
-pub fn recognize(g: Gesture, _: u64, _: &std::sync::atomic::AtomicU64) -> Result<String> {
+pub fn recognize(
+    g: Gesture,
+    _: u64,
+    _: &std::sync::atomic::AtomicU64,
+    ready: impl FnOnce(),
+) -> Result<String> {
+    if matches!(g, Gesture::Region(_)) {
+        ready();
+    }
     let r = match g {
         Gesture::Pick(p) => unsafe { take(ld_recognize(p.x, p.y, 340, 96, true)) }
             .and_then(|s| crate::pick::clean(&s)),
@@ -116,7 +133,13 @@ pub fn recognize(g: Gesture, _: u64, _: &std::sync::atomic::AtomicU64) -> Result
                 r.height() as i32,
                 false,
             ))
-        },
+        }
+        .map(|text| {
+            text.lines()
+                .map(crate::region::clean_line)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }),
         _ => None,
     };
     r.filter(|s| !s.trim().is_empty())

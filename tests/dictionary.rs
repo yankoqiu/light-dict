@@ -65,3 +65,79 @@ fn related_phrases_are_real_entries_and_do_not_recurse() {
         assert!(db.related_phrase(term).unwrap().is_none());
     }
 }
+
+#[test]
+fn reverse_lookup_ranks_meanings_before_truncating() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dict.sqlite");
+    let mut csv = String::from("word,translation\n-onym,表示“名字”\nandi,安迪（名字）\n");
+    for i in 0..14 {
+        csv.push_str(&format!("other {i},[计] 名字\n"));
+    }
+    csv.push_str("names,n. 名字；名望（name的复数形式）\nmoniker,n. 名字；绰号\nname,n. 名字；名称；姓名\\nvt. 命名\n");
+    import(csv.as_bytes(), &path).unwrap();
+    let db = Dictionary::open(&path).unwrap();
+    let found = db.lookup(" 名字 ").unwrap();
+    assert_eq!(found.len(), 12);
+    assert_eq!(found[0].word, "name");
+    assert_eq!(found[0].relation, "中文反查");
+    assert_eq!(found[0].original, " 名字 ");
+    assert_eq!(found[1].word, "moniker");
+    assert_eq!(db.lookup("姓名").unwrap()[0].word, "name");
+    assert_eq!(db.lookup("names").unwrap()[0].word, "names");
+}
+
+#[test]
+fn reverse_lookup_distinguishes_notes_from_independent_meanings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dict.sqlite");
+    import(
+        "word,translation\nAnn,安（人名）\npal,n. 朋友；同伴\nfriend,n. 朋友；朋友\ntag,[医] 示例\nword,词语（老师）\ncoach,n. 教练；老师（体育）\nteacher,n. 教师；老师；导师\n-hood,表示“工作”\njob,n. 工作；职业\nworker,n. 工人；工作者\n".as_bytes(),
+        &path,
+    ).unwrap();
+    let db = Dictionary::open(&path).unwrap();
+    let teachers = db.lookup("老师").unwrap();
+    assert_eq!(teachers[0].word, "teacher");
+    assert!(!teachers.iter().any(|e| e.word == "word"));
+    let friends = db.lookup("朋友").unwrap();
+    assert_eq!(friends[0].word, "friend");
+    assert_eq!(friends.len(), 2);
+    assert!(db.lookup("医").unwrap().is_empty());
+    assert_eq!(db.lookup("示例").unwrap()[0].word, "tag");
+    assert_eq!(db.lookup("工作").unwrap()[0].word, "job");
+    assert_eq!(db.lookup("人名").unwrap()[0].word, "Ann");
+    assert_eq!(db.lookup("教师").unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "Requires ECDICT in LIGHTDICT_BENCH_DB"]
+fn ecdict_reverse_order() {
+    let path = std::env::var_os("LIGHTDICT_BENCH_DB").unwrap();
+    let db = Dictionary::open(std::path::Path::new(&path)).unwrap();
+    for (term, expected) in [
+        ("名字", "name"),
+        ("姓名", "name"),
+        ("老师", "teacher"),
+        ("学校", "school"),
+        ("书", "book"),
+        ("水", "water"),
+        ("电脑", "computer"),
+        ("朋友", "friend"),
+        ("工作", "work"),
+        ("喜欢", "like"),
+        ("苹果", "apple"),
+        ("猫", "cat"),
+        ("语言", "language"),
+        ("汽车", "car"),
+        ("词典", "dictionary"),
+        ("地址", "address"),
+    ] {
+        let hits = db.lookup(term).unwrap();
+        let words = hits.iter().map(|e| e.word.as_str()).collect::<Vec<_>>();
+        println!("{term}: {words:?}");
+        assert_eq!(words.first(), Some(&expected), "{term}");
+        if term == "名字" {
+            assert!(!words.contains(&"andi") && !words.contains(&"-onym"));
+        }
+    }
+}

@@ -1,3 +1,5 @@
+mod reverse;
+
 use crate::Result;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
@@ -46,6 +48,60 @@ pub fn normalize(text: &str) -> String {
         .replace('’', "'")
         .to_lowercase()
 }
+// ECDICT puts part-of-speech and subject markers at the beginning of a line.
+// Leave unrecognized abbreviations and the original copyable text intact.
+pub fn split_label(line: &str) -> (&str, &str) {
+    let line = line.trim();
+    if line.starts_with('[')
+        && let Some((domain, rest)) = line.split_once(']')
+        && domain.chars().count() <= 5
+        && !rest.trim().is_empty()
+    {
+        return (&line[1..domain.len()], rest.trim_start());
+    }
+    if let Some((tag, rest)) = line.split_once(char::is_whitespace)
+        && matches!(
+            tag,
+            "n." | "v."
+                | "vi."
+                | "vt."
+                | "a."
+                | "adj."
+                | "ad."
+                | "adv."
+                | "prep."
+                | "pron."
+                | "conj."
+                | "art."
+                | "interj."
+                | "int."
+                | "num."
+                | "abbr."
+                | "aux."
+                | "pl."
+                | "phr."
+                | "det."
+                | "pref."
+                | "suf."
+                | "web."
+                | "modal."
+                | "vbl."
+        )
+    {
+        return (tag, rest.trim_start());
+    }
+    ("", line)
+}
+
+// Notes such as 安迪（名字） are a fallback when there is no direct hit.
+pub(crate) fn entries(hits: Vec<(i64, Entry)>) -> Vec<Entry> {
+    let has_meaning = hits.iter().any(|(rank, _)| *rank < reverse::NOTE);
+    hits.into_iter()
+        .filter(|(rank, _)| !has_meaning || *rank < reverse::NOTE)
+        .map(|(_, entry)| entry)
+        .collect()
+}
+
 const BAD: &str = "无法读取词库，请检查词库格式或重新导入";
 const CSV: &str = "需要含 word、translation 列的 UTF-8 CSV";
 impl Dictionary {
@@ -66,6 +122,20 @@ impl Dictionary {
     fn configure(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA query_only=ON; PRAGMA cache_size=-512; PRAGMA trusted_schema=OFF")
             .map_err(|_| BAD)?;
+        use rusqlite::functions::FunctionFlags;
+        db.create_scalar_function(
+            "reverse_rank",
+            3,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                Ok(reverse::rank(
+                    ctx.get_raw(0).as_str()?,
+                    ctx.get_raw(1).as_str()?,
+                    ctx.get_raw(2).as_str()?,
+                ))
+            },
+        )
+        .map_err(|_| BAD)?;
         Ok(Self(db))
     }
     pub fn count(&self) -> Result<usize> {
@@ -124,34 +194,52 @@ impl Dictionary {
         .map_err(|_| BAD)
     }
     pub fn lookup(&self, text: &str) -> Result<Vec<Entry>> {
+        self.ranked_lookup(text).map(entries)
+    }
+    pub(crate) fn ranked_lookup(&self, text: &str) -> Result<Vec<(i64, Entry)>> {
         let key = normalize(text);
         if key.is_empty() || key.len() > 256 {
             return Ok(Vec::new());
         }
-        let mut stmt=self.0.prepare_cached("
- WITH matches(id,relation,priority) AS (
- SELECT id,'',CASE WHEN senses LIKE '%的过去式' OR senses LIKE '%的复数' THEN 2 ELSE 0 END FROM entry WHERE normalized=?1
- UNION ALL SELECT entry_id,relation,1 FROM form WHERE surface=?1
- UNION ALL SELECT entry_id,'中文反查',2 FROM zh_term WHERE term=?1
- ), hits AS (SELECT id,relation,min(priority) AS rank FROM matches GROUP BY id ORDER BY rank,id LIMIT 12)
- SELECT headword,relation,pos,senses,
- (SELECT ipa FROM accent WHERE entry_id=e.id AND locale='en-GB'),
- (SELECT ipa FROM accent WHERE entry_id=e.id AND locale='en-US'),
- COALESCE((SELECT group_concat(surface,' / ') FROM form WHERE entry_id=e.id AND relation='拼写变体'),'')
- FROM hits JOIN entry e ON e.id=hits.id ORDER BY rank,e.id").map_err(|_|BAD)?;
+        let mut stmt = self
+            .0
+            .prepare_cached(
+                "
+            WITH matches(id, relation, priority) AS (
+                SELECT id, '', CASE WHEN senses LIKE '%的过去式' OR senses LIKE '%的复数'
+                    THEN 2 ELSE 0 END FROM entry WHERE normalized = ?1
+                UNION ALL SELECT entry_id, relation, 1 FROM form WHERE surface = ?1
+                UNION ALL SELECT z.entry_id, '中文反查', reverse_rank(?1, e.headword, e.senses)
+                    FROM zh_term z JOIN entry e ON e.id = z.entry_id WHERE z.term = ?1
+            ), hits AS (
+                SELECT id, relation, min(priority) AS rank FROM matches
+                GROUP BY id HAVING rank IS NOT NULL ORDER BY rank, id LIMIT 12
+            )
+            SELECT headword, relation, pos, senses, rank,
+                (SELECT ipa FROM accent WHERE entry_id = e.id AND locale = 'en-GB'),
+                (SELECT ipa FROM accent WHERE entry_id = e.id AND locale = 'en-US'),
+                COALESCE((SELECT group_concat(surface, ' / ') FROM form
+                          WHERE entry_id = e.id AND relation = '拼写变体'), '')
+            FROM hits JOIN entry e ON e.id = hits.id ORDER BY rank, e.id
+        ",
+            )
+            .map_err(|_| BAD)?;
         stmt.query_map([key], |r| {
-            Ok(Entry {
-                original: text.to_owned(),
-                book: "",
-                phrase: None,
-                word: r.get(0)?,
-                relation: r.get(1)?,
-                pos: r.get(2)?,
-                senses: r.get(3)?,
-                uk: r.get(4)?,
-                us: r.get(5)?,
-                variants: r.get(6)?,
-            })
+            Ok((
+                r.get(4)?,
+                Entry {
+                    original: text.to_owned(),
+                    book: "",
+                    phrase: None,
+                    word: r.get(0)?,
+                    relation: r.get(1)?,
+                    pos: r.get(2)?,
+                    senses: r.get(3)?,
+                    uk: r.get(5)?,
+                    us: r.get(6)?,
+                    variants: r.get(7)?,
+                },
+            ))
         })
         .map_err(|_| BAD)?
         .collect::<rusqlite::Result<_>>()

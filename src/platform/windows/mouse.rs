@@ -1,32 +1,29 @@
+use super::overlay::Overlay;
 use crate::{
     Result,
     pick::*,
-    platform::{Gesture, place},
+    platform::{CardAnchor, Gesture, place},
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{cell::RefCell, ptr::null_mut};
-use windows_sys::{
-    Win32::{
-        Foundation::*,
-        Graphics::Gdi::*,
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
-    },
-    core::w,
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 #[derive(Default)]
 struct Mouse {
     tx: Option<async_channel::Sender<Gesture>>,
-    overlay: HWND,
-    origin: Point,
-    start: Option<Point>,
+    overlay: Option<Overlay>,
+    right: bool,
     suppress: bool,
 }
 thread_local! {static MOUSE:RefCell<Mouse>=RefCell::default();}
 pub struct Hook(HHOOK);
 impl Drop for Hook {
     fn drop(&mut self) {
-        select(false).ok();
+        select(false, 0).ok();
         // Owned by this guard and installed on the GPUI message thread.
         unsafe {
             UnhookWindowsHookEx(self.0);
@@ -43,43 +40,28 @@ pub fn watch(tx: async_channel::Sender<Gesture>) -> Result<Hook> {
     MOUSE.with_borrow_mut(|m| m.tx = Some(tx));
     Ok(Hook(hook))
 }
-pub fn select(active: bool) -> Result<()> {
+pub fn select(active: bool, color: u32) -> Result<()> {
     MOUSE.with_borrow_mut(|m| {
-        // The overlay paints a dark mask, never a screenshot. Remove it before BitBlt.
-        unsafe {
-            if !m.overlay.is_null() {
-                DestroyWindow(m.overlay);
-                m.overlay = null_mut();
-            }
-            m.start = None;
-            if active {
-                let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                m.origin = Point { x, y };
-                m.overlay = CreateWindowExW(
-                    WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                    w!("STATIC"),
-                    null_mut(),
-                    WS_POPUP | 4,
-                    x,
-                    y,
-                    GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
-                    null_mut(),
-                    null_mut(),
-                    null_mut(),
-                    null_mut(),
-                );
-                if m.overlay.is_null() {
-                    return Err("无法启动框选");
-                }
-                SetLayeredWindowAttributes(m.overlay, 0, 85, LWA_ALPHA);
-                ShowWindow(m.overlay, SW_SHOWNOACTIVATE);
-            }
+        m.overlay = None;
+        if active {
+            m.overlay = Some(Overlay::open(color)?);
         }
         Ok(())
     })
 }
+
+pub(super) fn paint(hwnd: HWND) {
+    MOUSE.with(|state| {
+        if let Ok(mut m) = state.try_borrow_mut()
+            && let Some(overlay) = &mut m.overlay
+            && overlay.paint(hwnd).is_err()
+            && let Some(tx) = &m.tx
+        {
+            let _ = tx.try_send(Gesture::Dismiss);
+        }
+    });
+}
+
 /// GPUI resizes the Windows client area without moving the top-left corner.
 /// Keep an expanded panel inside the current monitor's usable area.
 pub fn fit_expansion(
@@ -133,13 +115,21 @@ pub fn fit_expansion(
         )
     }
 }
-pub fn card(window: &gpui::Window, p: Point) {
+pub fn card(window: &gpui::Window, p: CardAnchor) {
     place_card(window, p, None);
 }
-pub fn resize_card(window: &gpui::Window, p: Point, size: gpui::Size<gpui::Pixels>) {
+pub fn resize_card(
+    window: &mut gpui::Window,
+    p: CardAnchor,
+    size: gpui::Size<gpui::Pixels>,
+    cx: &mut gpui::App,
+) {
     place_card(window, p, Some(size));
+    // SetWindowPos delivers WM_SIZE synchronously while GPUI is already
+    // updating this window. Refresh its cached viewport from the client area.
+    window.bounds_changed(cx);
 }
-fn place_card(window: &gpui::Window, p: Point, desired: Option<gpui::Size<gpui::Pixels>>) {
+fn place_card(window: &gpui::Window, p: CardAnchor, desired: Option<gpui::Size<gpui::Pixels>>) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
@@ -157,7 +147,20 @@ fn place_card(window: &gpui::Window, p: Point, desired: Option<gpui::Size<gpui::
             // A later click still needs to focus the editable source.
             (style | WS_EX_TOOLWINDOW) as i32,
         );
-        let monitor = MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST);
+        let monitor = match p {
+            CardAnchor::Word(p) => {
+                MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST)
+            }
+            CardAnchor::Region(r) => MonitorFromRect(
+                &RECT {
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.bottom,
+                },
+                MONITOR_DEFAULTTONEAREST,
+            ),
+        };
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(monitor, &mut info) != 0 {
@@ -175,12 +178,17 @@ fn place_card(window: &gpui::Window, p: Point, desired: Option<gpui::Size<gpui::
                         height += (f32::from(size.height) * scale).round() as i32 - client.bottom;
                     }
                 }
-                let b = place(
-                    Rect::new(s.left, s.top, s.right, s.bottom),
-                    p,
-                    width,
-                    height,
-                );
+                let screen = Rect::new(s.left, s.top, s.right, s.bottom);
+                let b = match p {
+                    CardAnchor::Word(p) => place(screen, p, width, height),
+                    CardAnchor::Region(r) => crate::region::adjacent(
+                        screen,
+                        crate::region::crop(r, screen).unwrap_or(r),
+                        width,
+                        height,
+                        (10. * window.scale_factor()) as i32,
+                    ),
+                };
                 SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -229,7 +237,7 @@ unsafe extern "system" fn mouse(code: i32, msg: usize, data: isize) -> isize {
                 let Ok(mut m) = state.try_borrow_mut() else {
                     return false;
                 };
-                if msg as u32 == WM_MOUSEMOVE && m.start.is_none() {
+                if msg as u32 == WM_MOUSEMOVE && m.overlay.is_none() {
                     return false;
                 }
                 let Some(tx) = m.tx.clone() else { return false };
@@ -241,44 +249,31 @@ unsafe extern "system" fn mouse(code: i32, msg: usize, data: isize) -> isize {
                 let msg = msg as u32;
                 if msg == WM_LBUTTONUP && m.suppress {
                     m.suppress = false;
-                    if let Some(a) = m.start.take() {
-                        let r = Rect::new(a.x, a.y, p.x, p.y);
-                        let _ = tx.try_send(if r.width() > 2 && r.height() > 2 {
-                            Gesture::Region(r)
-                        } else {
-                            Gesture::Dismiss
-                        });
+                    if let Some(overlay) = m.overlay.as_mut()
+                        && let Some(r) = overlay.finish(p)
+                    {
+                        let _ = tx.try_send(Gesture::Region(r));
                     }
                     return true;
                 }
-                if !m.overlay.is_null() {
-                    if msg == WM_LBUTTONDOWN {
-                        m.suppress = true;
-                        m.start = Some(p);
-                        return true;
-                    }
-                    if msg == WM_RBUTTONDOWN {
-                        let _ = tx.try_send(Gesture::Dismiss);
-                        return true;
-                    }
-                    if msg == WM_MOUSEMOVE
-                        && let Some(a) = m.start
-                    {
-                        let r = Rect::new(a.x, a.y, p.x, p.y);
-                        let o = m.origin;
-                        let mask = CreateRectRgn(
-                            0,
-                            0,
-                            GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                            GetSystemMetrics(SM_CYVIRTUALSCREEN),
-                        );
-                        let hole =
-                            CreateRectRgn(r.left - o.x, r.top - o.y, r.right - o.x, r.bottom - o.y);
-                        CombineRgn(mask, mask, hole, RGN_DIFF);
-                        DeleteObject(hole);
-                        if SetWindowRgn(m.overlay, mask, 1) == 0 {
-                            DeleteObject(mask);
+                if msg == WM_RBUTTONUP && m.right {
+                    m.right = false;
+                    return true;
+                }
+                if let Some(overlay) = &mut m.overlay {
+                    match msg {
+                        WM_LBUTTONDOWN => {
+                            overlay.press(p);
+                            m.suppress = true;
+                            return true;
                         }
+                        WM_RBUTTONDOWN => {
+                            m.right = true;
+                            let _ = tx.try_send(Gesture::Dismiss);
+                            return true;
+                        }
+                        WM_MOUSEMOVE => overlay.move_to(p),
+                        _ => {}
                     }
                     return false;
                 }

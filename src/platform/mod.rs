@@ -9,6 +9,12 @@ pub mod macos;
 pub use macos as native;
 
 #[derive(Clone, Copy)]
+pub enum CardAnchor {
+    Word(Point),
+    Region(Rect),
+}
+
+#[derive(Clone, Copy)]
 pub enum Gesture {
     Pick(Point),
     Region(Rect),

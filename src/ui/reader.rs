@@ -524,13 +524,20 @@ impl Panel {
         });
     }
 
-    fn query_footer(&self, cx: &Context<Self>) -> Div {
+    fn query_footer(&self, compact: bool, cx: &Context<Self>) -> Div {
         let c = palette(cx);
         let detail = self.reader.lookup.is_some();
         let hint = if self.notice == "已复制" {
             "已复制"
+        } else if self.source == Source::Region
+            && self.original.is_empty()
+            && !self.input.read(cx).value().is_empty()
+        {
+            "按 Enter 重新查询"
         } else if self.original.is_empty() && !detail {
-            if cfg!(target_os = "macos") {
+            if compact {
+                "Enter 提交　Shift + Enter 换行"
+            } else if cfg!(target_os = "macos") {
                 "Enter 提交　Shift + Enter 换行　⌥ + 单击查词"
             } else {
                 "Enter 提交　Shift + Enter 换行　Alt + 单击查词"
@@ -540,7 +547,10 @@ impl Panel {
         } else {
             "Alt + 单击查词"
         };
-        let footer = self.footer_row();
+        let footer = self.footer_row().when(
+            self.original.is_empty() && self.input.read(cx).value().is_empty(),
+            |r| r.child(self.scan_button(compact, cx)),
+        );
         let close = self.escape_key(if detail { "返回原句" } else { "退出" }, cx);
         if !self.reader.active
             && let Some(e) = self.current_entry()
@@ -550,6 +560,11 @@ impl Panel {
                 .child(close);
         }
         footer
+            .when(
+                !detail
+                    && (self.restore_lines.is_some() || self.input.read(cx).value().contains('\n')),
+                |row| row.child(self.line_action(cx)),
+            )
             .when(
                 self.reader.active
                     && (!self.translation.is_empty()
@@ -728,7 +743,7 @@ impl Panel {
         text
     }
 
-    pub(super) fn query_view(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn query_view(&self, compact: bool, cx: &Context<Self>) -> Div {
         let c = palette(cx);
         let body = column()
             .flex_shrink_0()
@@ -764,7 +779,7 @@ impl Panel {
             .bg(rgb(c.paper))
             .child(self.query_header(cx))
             .child(scroller)
-            .child(self.query_footer(cx))
+            .child(self.query_footer(compact, cx))
     }
 }
 

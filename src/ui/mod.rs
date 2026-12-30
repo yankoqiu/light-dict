@@ -1,3 +1,4 @@
+mod capture;
 mod card;
 mod reader;
 mod results;
@@ -48,6 +49,9 @@ const HEAD: f32 = 44.;
 const FOOT: f32 = 46.;
 const SEARCH_MIN_HEIGHT: f32 = 140.;
 
+pub(crate) fn scan_size() -> Size<Pixels> {
+    size(px(314.), px(64.))
+}
 pub(crate) fn search_size() -> Size<Pixels> {
     size(px(560.), px(SEARCH_MIN_HEIGHT))
 }
@@ -69,10 +73,11 @@ pub struct Panel {
     editor: Option<Editor>,
     return_size: Option<Size<Pixels>>,
     source: Source,
-    point: Option<light_dict::pick::Point>,
+    anchor: Option<light_dict::platform::CardAnchor>,
+    scanning: bool,
+    restore_lines: Option<String>,
     measured: std::rc::Rc<std::cell::Cell<(i32, usize)>>,
     reader: reader::Reader,
-    floating: bool,
     selected: usize,
     expanded: bool,
     pub(crate) direction_open: bool,
@@ -143,6 +148,11 @@ impl Panel {
                     if this.original.is_empty()
                         || field.read(cx).value().as_ref() != this.original =>
                 {
+                    if let Some(raw) = &this.restore_lines
+                        && light_dict::region::join_lines(raw) != field.read(cx).value().as_ref()
+                    {
+                        this.restore_lines = None;
+                    }
                     this.reset();
                     this.original.clear();
                 }
@@ -165,7 +175,9 @@ impl Panel {
                 true
             });
         }
-        if launch.point.is_none() {
+        if launch.scanning {
+            w.focus(&input.focus_handle(cx), cx);
+        } else if launch.anchor.is_none() {
             if let Some(ed) = &editor {
                 w.focus(&ed.focus, cx);
             } else {
@@ -197,10 +209,11 @@ impl Panel {
             editor,
             return_size: None,
             source: launch.source,
-            point: launch.point,
+            anchor: launch.anchor,
+            scanning: launch.scanning,
+            restore_lines: None,
             measured: Default::default(),
             reader: Default::default(),
-            floating: true,
             selected: 0,
             expanded: false,
             direction_open: false,
@@ -245,7 +258,7 @@ impl Panel {
     ) {
         if active {
             // After the first interaction the user controls the position.
-            if self.point.take().is_some() && self.editor.is_none() {
+            if !self.scanning && self.anchor.take().is_some() && self.editor.is_none() {
                 self.input.update(cx, |s, cx| s.focus(w, cx));
             }
         } else {
@@ -260,15 +273,12 @@ impl Panel {
     }
     fn sync_escape(&self, active: bool, w: &Window, cx: &App) {
         if !self.services.preview {
-            crate::app::background_escape(
-                cx,
-                self.editor.is_none() && self.floating && !active && w.is_visible(),
-            );
+            crate::app::background_escape(cx, self.editor.is_none() && !active && w.is_visible());
         }
     }
     fn apply_floating(&self, w: &Window, cx: &App) {
         if !self.services.preview {
-            native::set_floating(w, self.floating && self.editor.is_none());
+            native::set_floating(w, self.editor.is_none());
             self.sync_escape(w.is_window_active(), w, cx)
         }
     }
@@ -351,11 +361,17 @@ impl Panel {
         {
             return;
         }
-        self.submit(text, Source::Input);
+        let source = if self.source == Source::Region {
+            Source::Region
+        } else {
+            Source::Input
+        };
+        self.submit(text, source);
     }
     fn submit(&mut self, text: String, source: Source) {
         self.transition += 1;
         self.reset();
+        self.restore_lines = None;
         self.source = source;
         self.original = text.clone();
         if let Err(e) = query::check_text(&text) {
@@ -807,10 +823,11 @@ impl Panel {
                         return;
                     }
                     let target = size(w.viewport_size().width, px(ideal as f32));
-                    if let Some(point) = p.point
-                        && !p.services.preview
+                    if let Some(point) = p.anchor
+                        && (!p.services.preview
+                            || matches!(point, light_dict::platform::CardAnchor::Region(_)))
                     {
-                        native::resize_card(w, point, target);
+                        native::resize_card(w, point, target, cx);
                     } else if target.height > w.viewport_size().height {
                         expand(w, target);
                     } else {
@@ -828,16 +845,21 @@ impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = palette(cx);
         self.sync_input_highlight(cx);
-        let content = if let Some(e) = &self.editor {
+        let content = if self.scanning {
+            self.scan_progress(cx)
+        } else if let Some(e) = &self.editor {
             self.preferences(e, w.viewport_size().width < px(630.), cx)
         } else {
-            self.query_view(cx)
+            self.query_view(w.viewport_size().width < px(460.), cx)
         };
         div()
             .size_full()
             .bg(rgb(c.paper))
             .text_color(rgb(c.ink))
             .text_size(px(14.))
+            .when(self.scanning, |v| {
+                v.track_focus(&self.input.focus_handle(cx))
+            })
             .when_some(self.editor.as_ref(), |v, e| v.track_focus(&e.focus))
             .on_modifiers_changed(
                 cx.listener(|p, e: &ModifiersChangedEvent, _, cx| p.update_held(e.modifiers, cx)),

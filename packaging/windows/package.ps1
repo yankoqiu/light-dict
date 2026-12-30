@@ -7,6 +7,9 @@ $stage = Join-Path $root ('target/msix-' + [Guid]::NewGuid().ToString('N'))
 $assets = Join-Path $stage 'Assets'
 New-Item -Type Directory -Path $assets -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'target/release/light-dict.exe') -Destination $stage
+foreach ($name in @('LICENSE.txt', 'NOTICE.txt')) {
+    Copy-Item -LiteralPath (Join-Path $root "assets/ocr/$name") -Destination (Join-Path $assets "OCR-$name")
+}
 [xml]$manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'AppxManifest.xml')
 $manifest.Package.Identity.Publisher = $Publisher
 $manifest.Save((Join-Path $stage 'AppxManifest.xml'))

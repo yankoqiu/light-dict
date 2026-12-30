@@ -274,21 +274,26 @@ impl Library {
     }
     pub fn lookup(&self, text: &str, source: Source) -> Result<query::Route> {
         query::check_text(text)?;
-        let mut hits: Vec<Entry> = Vec::new();
+        let mut hits: Vec<(i64, Entry)> = Vec::new();
         for v in self.volumes.iter().filter(|v| v.info.enabled) {
-            for mut e in v.db.lookup(text)? {
+            for (rank, mut e) in v.db.ranked_lookup(text)? {
                 if hits
                     .iter()
-                    .any(|h| h.word == e.word && h.senses == e.senses)
+                    .any(|(_, h)| h.word == e.word && h.senses == e.senses)
                 {
                     continue;
                 }
                 e.book = v.info.book.name();
                 e.phrase = v.db.related_phrase(&e.word).unwrap_or_default();
-                hits.push(e);
+                hits.push((rank, e));
             }
         }
-        Ok(query::route(hits, text, source))
+        // A phrase book can precede the main dictionary. Preserve book
+        // order for ties but compare reverse matches across enabled books.
+        if self.volumes.len() > 1 && text.contains(query::is_han) {
+            hits.sort_by_key(|(rank, _)| *rank);
+        }
+        Ok(query::route(dictionary::entries(hits), text, source))
     }
     pub fn install(&mut self, staged: Staged) -> Result<()> {
         let b = staged.book;
@@ -491,7 +496,11 @@ mod tests {
     fn indexed_browser_and_additive_lookup_survive_restart() {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().join("base.sqlite");
-        dictionary::import("word,translation\nword,单词\n".as_bytes(), &base).unwrap();
+        dictionary::import(
+            "word,translation\nword,单词\nname,n. 名字；姓名\n".as_bytes(),
+            &base,
+        )
+        .unwrap();
         let load = || Library::open(root.path().to_owned(), Some(&base)).unwrap();
         let mut lib = load();
         let b = Book::Phrases;
@@ -499,7 +508,7 @@ mod tests {
             let dir = tempfile::tempdir_in(root.path()).unwrap();
             fs::write(
                 dir.path().join("0"),
-                "work out - 锻炼\nwork on - 努力\nword - 文字\n",
+                "work out - 锻炼\nwork on - 努力\nword - 文字\nfirst name - 名字\n",
             )
             .unwrap();
             build(b, dir.path(), &AtomicBool::new(false)).unwrap();
@@ -515,6 +524,12 @@ mod tests {
         };
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].book, b.name());
+        let query::Route::Found(hits) = lib.lookup("名字", Source::Input).unwrap() else {
+            panic!()
+        };
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].word, "name");
+        assert_eq!(hits[1].word, "first name");
         assert!(matches!(
             lib.lookup("work out", Source::Input),
             Ok(query::Route::Found(_))

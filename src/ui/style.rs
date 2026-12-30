@@ -29,7 +29,6 @@ pub(super) fn rule(cx: &App) -> Div {
 #[derive(Clone, Copy)]
 pub(super) enum Glyph {
     Book,
-    Pin,
     Retry,
     Search,
     Appearance,
@@ -41,6 +40,7 @@ pub(super) enum Glyph {
     Copy,
     Grip,
     Scan,
+    JoinLines,
     Selection,
     Info,
     Clipboard,
@@ -69,7 +69,6 @@ pub(super) fn icon(g: Glyph, side: f32, color: u32) -> Svg {
         Book => {
             "M12 6C9 3.8 5.5 3.5 2 4.5V19c3.5-1 7-.7 10 1.5 3-2.2 6.5-2.5 10-1.5V4.5C18.5 3.5 15 3.8 12 6Zm0 0v14.5M5.5 8c1 0 2.5.2 3.3.7M5.5 11.5c1 0 2.5.2 3.3.7"
         }
-        Pin => "M7 3h10M8 3l1 8-3 3v1h12v-1l-3-3 1-8M12 15v6",
         Retry => "M4 10a8.25 8.25 0 1 1 1.3 7M4 4v6h6",
         Search => "M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M15.5 15.5 21 21",
         Appearance => {
@@ -90,6 +89,7 @@ pub(super) fn icon(g: Glyph, side: f32, color: u32) -> Svg {
         Grip => "M6 9h.35m5.65 0h.35m5.65 0h.35M6 15h.35m5.65 0h.35m5.65 0h.35",
         Info => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.2",
         Selection => "M9 4h6M9 20h6M12 4v16M8 7H4v10h4m8-10h4v10h-4",
+        JoinLines => "M3 5h18M3 12h10M3 19h6m12-9v5a4 4 0 0 1-4 4h-4m3-3-3 3 3 3",
         Scan => "M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3m0 8v3q0 2-2 2h-3M8 21H5q-2 0-2-2v-3m1-4h16",
         Clipboard => {
             "M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9ZM8 12h8m-8 4h5"
@@ -150,7 +150,6 @@ pub(super) fn tool(
         Glyph::Library => "我的词典",
         Glyph::Close => "关闭",
         Glyph::Back => "返回",
-        Glyph::Copy => "复制原文",
         _ => label,
     };
     row()

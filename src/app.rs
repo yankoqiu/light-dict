@@ -10,8 +10,8 @@ use light_dict::catalog::{Book, Download, Library};
 use light_dict::{
     Result, clipboard,
     hotkeys::{Keys, check_bindings, validate},
-    pick::Point,
-    platform::{Gesture, native},
+    pick::{Point, Rect},
+    platform::{CardAnchor, Gesture, native},
     settings::Settings,
     translator::Source,
 };
@@ -33,7 +33,8 @@ pub enum Command {
     Close,
     Key(GlobalHotKeyEvent),
     Gesture(Gesture),
-    Captured(u64, Source, Option<Point>, Result<String>),
+    Progress(u64, Rect),
+    Captured(u64, Source, Option<CardAnchor>, Result<String>),
 }
 pub struct Launch {
     pub source: Source,
@@ -41,7 +42,8 @@ pub struct Launch {
     pub notice: String,
     pub settings: bool,
     pub library: bool,
-    pub point: Option<Point>,
+    pub anchor: Option<CardAnchor>,
+    pub scanning: bool,
 }
 impl Default for Launch {
     fn default() -> Self {
@@ -51,7 +53,8 @@ impl Default for Launch {
             notice: String::new(),
             settings: false,
             library: false,
-            point: None,
+            anchor: None,
+            scanning: false,
         }
     }
 }
@@ -127,11 +130,11 @@ impl Services {
 fn tray(tx: Sender<Command>) -> Option<TrayIcon> {
     let menu = Menu::new();
     for (id, title) in [
-        ("search", "搜索单词或句子"),
-        ("region", "框选识别"),
-        ("library", "我的词典"),
+        ("search", "查词"),
+        ("region", "框选"),
+        ("library", "词典"),
         ("settings", "设置"),
-        ("exit", "退出轻词"),
+        ("exit", "退出"),
     ] {
         menu.append(&MenuItem::with_id(id, title, true, None))
             .ok()?;
@@ -378,7 +381,7 @@ pub fn run() {
             let mut window: Option<WindowHandle<Root>> = None;
             let mut serial = 0u64;
             let current = Arc::new(AtomicU64::new(0));
-            let mut transient = false;
+            let mut selecting = false;
             while let Ok(mut cmd) = rx.recv().await {
                 if let Command::Key(e) = cmd {
                     let Some(c) = bindings.as_ref().and_then(|b| b.0.borrow_mut().event(e)) else {
@@ -394,12 +397,36 @@ pub fn run() {
                     }
                     cmd = c;
                 }
-                if let Command::Captured(n, ..) = cmd
+                if let Command::Captured(n, ..) | Command::Progress(n, _) = cmd
                     && n != serial
                 {
                     continue;
                 }
-                if matches!(cmd, Command::Gesture(Gesture::Dismiss)) && !transient {
+                if matches!(cmd, Command::Gesture(Gesture::Dismiss | Gesture::Region(_)))
+                    && !selecting
+                {
+                    continue;
+                }
+                // The progress card is only created for slow OCR. Reuse its window for
+                // the result so the underlying app never receives a focus change.
+                if let Command::Progress(_, r) = cmd {
+                    let launch = Launch {
+                        source: Source::Region,
+                        anchor: Some(CardAnchor::Region(r)),
+                        scanning: true,
+                        ..Default::default()
+                    };
+                    window = open_panel(launch, tx.clone(), services.clone(), cx).await;
+                    continue;
+                }
+                if let Command::Captured(_, Source::Region, _, ref result) = cmd
+                    && let Some(handle) = window
+                {
+                    let _ = handle.update(cx, |root, w, cx| {
+                        if let Ok(panel) = root.view().clone().downcast::<Panel>() {
+                            panel.update(cx, |p, cx| p.finish_scan(result.clone(), w, cx));
+                        }
+                    });
                     continue;
                 }
                 // Snapshot the foreground application before closing our own
@@ -409,10 +436,10 @@ pub fn run() {
                 if let Some(old) = window.take() {
                     let _ = old.update(cx, |_, w, _| w.remove_window());
                 }
-                let _ = native::select(false);
+                let _ = native::select(false, 0);
                 serial += 1;
                 current.store(serial, Ordering::Release);
-                transient = false;
+                selecting = false;
                 if let Some(b) = &bindings {
                     b.0.borrow_mut().arm(false);
                 }
@@ -456,13 +483,17 @@ pub fn run() {
                         }
                     }
                     Command::Region => {
+                        let color = light_dict::data_dir()
+                            .and_then(|d| Settings::load(&d))
+                            .unwrap_or_default()
+                            .theme_color;
                         match hook
                             .as_ref()
                             .map_err(|e| *e)
-                            .and_then(|_| native::select(true))
+                            .and_then(|_| native::select(true, color))
                         {
                             Ok(()) => {
-                                transient = true;
+                                selecting = true;
                                 if let Some(b) = &bindings {
                                     b.0.borrow_mut().arm(true)
                                 }
@@ -472,12 +503,28 @@ pub fn run() {
                         }
                     }
                     Command::Gesture(g) => {
-                        let (source, point) = match g {
-                            Gesture::Pick(p) => (Source::Pick, Some(p)),
-                            Gesture::Region(_) => (Source::Region, None),
+                        let (ready, image) = async_channel::bounded::<()>(1);
+                        let (source, anchor) = match g {
+                            Gesture::Pick(p) => (Source::Pick, CardAnchor::Word(p)),
+                            Gesture::Region(r) => {
+                                let sender = tx.clone();
+                                let id = serial;
+                                let latest = current.clone();
+                                cx.spawn(async move |cx| {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(180))
+                                        .await;
+                                    if image.recv().await.is_ok()
+                                        && latest.load(Ordering::Acquire) == id
+                                    {
+                                        let _ = sender.send(Command::Progress(id, r)).await;
+                                    }
+                                })
+                                .detach();
+                                (Source::Region, CardAnchor::Region(r))
+                            }
                             _ => continue,
                         };
-                        transient = true;
                         if let Some(b) = &bindings {
                             b.0.borrow_mut().arm(true)
                         }
@@ -488,72 +535,87 @@ pub fn run() {
                             if current.load(Ordering::Acquire) != id {
                                 return;
                             }
-                            let text = native::recognize(g, id, &current);
-                            let _ =
-                                sender.send_blocking(Command::Captured(id, source, point, text));
+                            let text = native::recognize(g, id, &current, || {
+                                let _ = ready.try_send(());
+                            });
+                            let _ = sender.send_blocking(Command::Captured(
+                                id,
+                                source,
+                                Some(anchor),
+                                text,
+                            ));
                         });
                         continue;
                     }
-                    Command::Captured(_, src, point, text) => {
+                    Command::Captured(_, src, anchor, text) => {
                         launch.source = src;
-                        launch.point = point;
-                        transient = point.is_some();
+                        launch.anchor = anchor;
                         if let Some(b) = &bindings {
-                            b.0.borrow_mut().arm(transient)
+                            b.0.borrow_mut().arm(anchor.is_some())
                         }
                         match text {
                             Ok(s) => launch.text = s,
                             Err(e) => launch.notice = e.into(),
                         }
                     }
-                    Command::Key(_) => continue,
+                    Command::Key(_) | Command::Progress(..) => continue,
                 }
                 if let Some(msg) = warning.take() {
                     launch.notice = msg.into()
                 }
-                let point = launch.point;
-                let float = !launch.settings;
-                let size = if launch.settings {
-                    crate::ui::preferences_size()
-                } else {
-                    crate::ui::search_size()
-                };
-                let bounds = cx.update(|cx| Bounds::centered(None, size, cx));
-                let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: None,
-                    focus: point.is_none(),
-                    is_movable: true,
-                    window_min_size: Some(gpui::size(px(314.), px(60.))),
-                    ..Default::default()
-                };
-                let sender = tx.clone();
-                let services = services.clone();
-                window = cx
-                    .open_window(options, move |w, cx| {
-                        w.set_window_title("轻词 LightDict");
-                        let view = cx.new(|cx| Panel::new(launch, sender, services, w, cx));
-                        cx.new(|cx| Root::new(view, w, cx))
-                    })
-                    .await
-                    .ok();
-                if let Some(handle) = window {
-                    let _ = handle.update(cx, |_, w, cx| {
-                        if let Some(p) = point {
-                            native::card(w, p)
-                        } else {
-                            if float {
-                                native::set_floating(w, true);
-                            }
-                            cx.activate(true);
-                            w.activate_window();
-                        }
-                    });
-                }
+                window = open_panel(launch, tx.clone(), services.clone(), cx).await;
             }
         })
         .detach();
     });
+}
+
+async fn open_panel(
+    launch: Launch,
+    sender: Sender<Command>,
+    services: Arc<Services>,
+    cx: &mut AsyncApp,
+) -> Option<WindowHandle<Root>> {
+    let point = launch.anchor;
+    let float = !launch.settings;
+    let size = if launch.scanning {
+        crate::ui::scan_size()
+    } else if launch.settings {
+        crate::ui::preferences_size()
+    } else {
+        crate::ui::search_size()
+    };
+    let bounds = cx.update(|cx| Bounds::centered(None, size, cx));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: point.is_none(),
+        is_movable: true,
+        window_min_size: Some(gpui::size(px(314.), px(60.))),
+        ..Default::default()
+    };
+    let window = cx
+        .open_window(options, move |w, cx| {
+            w.set_window_title("轻词 LightDict");
+            let view = cx.new(|cx| Panel::new(launch, sender, services, w, cx));
+            cx.new(|cx| Root::new(view, w, cx))
+        })
+        .await
+        .ok();
+    if let Some(handle) = window {
+        let _ = handle.update(cx, |_, w, cx| {
+            if let Some(p) = point {
+                native::card(w, p)
+            } else {
+                if float {
+                    native::set_floating(w, true);
+                }
+                cx.activate(true);
+                w.activate_window();
+            }
+        });
+    }
+    window
 }
 
 #[cfg(feature = "visual-tests")]
@@ -574,7 +636,7 @@ async fn save_preview(h: WindowHandle<Root>, page: i32, cx: &mut AsyncApp) {
 async fn check_appearance(h: WindowHandle<Root>, view: &Entity<Panel>, cx: &mut AsyncApp) {
     use light_dict::settings::{Appearance, OCEAN_BLUE};
     let at = |x, y| point(px(x), px(y));
-    click_preview(h, at(470., 24.), cx).await;
+    click_preview(h, at(534., 24.), cx).await;
     cx.background_executor()
         .timer(std::time::Duration::from_millis(230))
         .await;
@@ -671,16 +733,15 @@ async fn check_title_bar(h: WindowHandle<Root>, view: &Entity<Panel>, cx: &mut A
     for (x, drag) in [
         (280., true),
         (26., false),
-        (502., false),
+        (420., true),
+        (484., false),
         (534., false),
-        (470., false),
-        (420., false),
     ] {
         let position = point(px(x), px(24.));
         cx.update_window(h.into(), |_, w, cx| w.simulate_mouse_move(position, cx))
             .unwrap();
         cx.background_executor().timer(wait).await;
-        if drag {
+        if x == 280. {
             cx.update_window(h.into(), |_, w, _| {
                 w.render_to_image()
                     .unwrap()
@@ -742,7 +803,7 @@ async fn check_title_bar(h: WindowHandle<Root>, view: &Entity<Panel>, cx: &mut A
             );
         }
     }
-    let pos = point(px(420.), px(24.));
+    let pos = point(px(484.), px(24.));
     click_preview(h, pos, cx).await;
     cx.update_window(h.into(), |_, w, cx| {
         assert!(view.read(cx).direction_open);
@@ -760,7 +821,7 @@ async fn check_title_bar(h: WindowHandle<Root>, view: &Entity<Panel>, cx: &mut A
     })
     .unwrap();
     click_preview(h, pos, cx).await;
-    click_preview(h, point(px(390.), px(82.)), cx).await;
+    click_preview(h, point(px(454.), px(82.)), cx).await;
     cx.update_window(h.into(), |_, w, cx| view.read(cx).check_direction(w, cx))
         .unwrap();
 }
@@ -797,6 +858,138 @@ async fn click_preview(h: WindowHandle<Root>, pos: gpui::Point<Pixels>, cx: &mut
     cx.background_executor().timer(wait).await;
 }
 
+#[cfg(feature = "visual-tests")]
+async fn check_short_ocr(services: Arc<Services>, cx: &mut AsyncApp) {
+    let (tx, _rx) = async_channel::bounded(4);
+    let bounds = cx.update(|cx| Bounds::centered(None, crate::ui::search_size(), cx));
+    let h = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                focus: false,
+                window_min_size: Some(size(px(314.), px(60.))),
+                ..Default::default()
+            },
+            move |w, cx| {
+                let launch = Launch {
+                    source: Source::Region,
+                    anchor: Some(CardAnchor::Region(Rect::new(240, 240, 700, 315))),
+                    ..Default::default()
+                };
+                let view = cx.new(|cx| Panel::new(launch, tx, services, w, cx));
+                cx.new(|cx| Root::new(view, w, cx))
+            },
+        )
+        .await
+        .unwrap();
+    let view = h
+        .update(cx, |root, _, _| {
+            root.view().clone().downcast::<Panel>().unwrap()
+        })
+        .unwrap();
+    for streaming in [true, false] {
+        cx.update_window(h.into(), |_, w, cx| {
+            view.update(cx, |p, cx| p.sample_ocr(streaming, w, cx))
+        })
+        .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(375))
+            .await;
+        let measurements = cx
+            .update_window(h.into(), |_, w, cx| view.read(cx).scan_geometry(w))
+            .unwrap();
+        if !streaming {
+            save_preview(h, 50, cx).await;
+        }
+        let [desired, footer, viewport, client] = measurements;
+        for h in [footer, viewport, client] {
+            assert!(
+                (h - desired).abs() < 2.,
+                "OCR footer and window must agree: {measurements:?}"
+            );
+        }
+    }
+    h.update(cx, |_, w, _| w.remove_window()).unwrap();
+}
+
+#[cfg(feature = "visual-tests")]
+async fn check_scan(services: Arc<Services>, cx: &mut AsyncApp) {
+    let (tx, rx) = async_channel::bounded(4);
+    let bounds = cx.update(|cx| Bounds::centered(None, crate::ui::scan_size(), cx));
+    let h = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                focus: false,
+                window_min_size: Some(size(px(314.), px(60.))),
+                ..Default::default()
+            },
+            move |w, cx| {
+                let launch = Launch {
+                    source: Source::Region,
+                    scanning: true,
+                    ..Default::default()
+                };
+                let view = cx.new(|cx| Panel::new(launch, tx, services, w, cx));
+                cx.new(|cx| Root::new(view, w, cx))
+            },
+        )
+        .await
+        .unwrap();
+    let view = h
+        .update(cx, |root, _, _| {
+            root.view().clone().downcast::<Panel>().unwrap()
+        })
+        .unwrap();
+    save_preview(h, 45, cx).await;
+    cx.update_window(h.into(), |_, w, cx| {
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        assert!(matches!(rx.try_recv(), Ok(Command::Close)));
+    })
+    .unwrap();
+    h.update(cx, |root, w, cx| {
+        let panel = root.view().clone().downcast::<Panel>().unwrap();
+        panel.update(cx, |p, cx| {
+            p.finish_scan(
+                Ok("Reading gives us somewhere to go\nwhen we have to stay where we are.".into()),
+                w,
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    save_preview(h, 46, cx).await;
+    let lines = |cx: &mut AsyncApp| {
+        cx.update_window(h.into(), |_, w, _| {
+            point(px(28.), w.viewport_size().height - px(28.))
+        })
+        .unwrap()
+    };
+    click_preview(h, lines(cx), cx).await;
+    save_preview(h, 47, cx).await;
+    h.update(cx, |_, _, cx| view.read(cx).check_scan_lines(false, cx))
+        .unwrap();
+    click_preview(h, lines(cx), cx).await;
+    h.update(cx, |_, _, cx| view.read(cx).check_scan_lines(true, cx))
+        .unwrap();
+    cx.update_window(h.into(), |_, w, cx| {
+        view.update(cx, |p, cx| p.preview_scan_result(true, w, cx))
+    })
+    .unwrap();
+    save_preview(h, 48, cx).await;
+    assert!(rx.is_empty());
+    cx.update_window(h.into(), |_, w, cx| {
+        view.update(cx, |p, cx| p.preview_scan_result(false, w, cx))
+    })
+    .unwrap();
+    save_preview(h, 49, cx).await;
+    click_preview(h, lines(cx), cx).await;
+    assert!(matches!(rx.try_recv(), Ok(Command::Region)));
+    h.update(cx, |_, w, _| w.remove_window()).unwrap();
+}
+
 /// Exercise real GPUI frames and the background SQLite lookup without activating
 /// any system shortcuts, clipboard access, capture or translation service.
 pub fn smoke_test() {
@@ -815,6 +1008,11 @@ pub fn smoke_test() {
             .set(Library::open(isolated.path().to_owned(), None).map(Mutex::new));
         cx.spawn(async move |cx| {
             let _isolated = isolated;
+            #[cfg(feature = "visual-tests")]
+            {
+                check_short_ocr(services.clone(), cx).await;
+                check_scan(services.clone(), cx).await;
+            }
             #[cfg(feature = "visual-tests")]
             let real = std::env::var_os("LIGHTDICT_PREVIEW_DB").map(|path| {
                 let preview = Arc::new(Services {
@@ -861,7 +1059,7 @@ pub fn smoke_test() {
                     .open_window(options, move |w, cx| {
                         let launch = Launch {
                             source: if pick { Source::Pick } else { Source::Input },
-                            point: pick.then_some(Point::default()),
+                            anchor: pick.then_some(CardAnchor::Word(Point::default())),
                             settings: matches!(page, 2 | 3 | 7..=10),
                             library: matches!(page, 7 | 8),
                             text: match page {
@@ -1052,6 +1250,11 @@ pub fn smoke_test() {
                     }
                 })
                 .expect("window stayed open");
+                #[cfg(feature = "visual-tests")]
+                if page == 0 {
+                    click_preview(h, point(px(50.), px(116.)), cx).await;
+                    assert!(matches!(_rx.try_recv(), Ok(Command::Region)));
+                }
                 #[cfg(feature = "visual-tests")]
                 if page == 9 {
                     let view = panel.borrow().as_ref().unwrap().upgrade().unwrap();

@@ -1,1 +1,3 @@
 1 ICON "assets/light-dict.ico"
+OCR_NOTICE RCDATA "assets/ocr/NOTICE.txt"
+OCR_LICENSE RCDATA "assets/ocr/LICENSE.txt"
