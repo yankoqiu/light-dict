@@ -294,6 +294,9 @@ fn fill(db: &mut Connection, input: impl Read, sample: bool) -> Result<()> {
     let column = |name| header.iter().position(|h| h == name);
     let word = column("word").ok_or(CSV)?;
     let translation = column("translation").ok_or(CSV)?;
+    let ecdict = ["definition", "collins", "oxford", "bnc", "frq", "exchange"]
+        .iter()
+        .all(|name| column(name).is_some());
     let tx = db.transaction().map_err(|_| BAD)?;
     tx.execute_batch(include_str!("../data/schema.sql"))
         .map_err(|_| BAD)?;
@@ -313,7 +316,15 @@ fn fill(db: &mut Connection, input: impl Read, sample: bool) -> Result<()> {
             let get = |name| column(name).and_then(|i| row.get(i)).unwrap_or("").trim();
             let head = row[word].trim();
             let key = normalize(head);
-            let senses = row[translation].replace("\\n", "\n");
+            // Match the old ECDICT gloss exactly. Preserve newer revisions and
+            // build the reverse index from the same text shown in the card.
+            let raw = &row[translation];
+            let senses = match (ecdict, head, raw) {
+                (true, "download", "[计] 卸载, 下栽") => "v. 下载".to_owned(),
+                (true, "upload", "[计] 上装, 加载, 储入") => "v. 上传".to_owned(),
+                (true, "laptop", "[计] 膝上型的") => "n. 笔记本电脑".to_owned(),
+                _ => raw.replace("\\n", "\n"),
+            };
             if key.is_empty() || senses.trim().is_empty() {
                 continue;
             }

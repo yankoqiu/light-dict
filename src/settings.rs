@@ -13,12 +13,34 @@ pub enum Kind {
     DeepL,
     Chat,
 }
-pub const CHAT_PRESETS: [(&str, &str); 5] = [
-    ("DeepSeek", "https://api.deepseek.com"),
-    ("Magpie", "http://127.0.0.1:3425/v1"),
-    ("Ollama", "http://127.0.0.1:11434/v1"),
-    ("LM Studio", "http://127.0.0.1:1234/v1"),
-    ("自定义", ""),
+pub mod chat {
+    pub type Preset = (&'static str, &'static str);
+    pub const DEEPSEEK: Preset = ("DeepSeek", "https://api.deepseek.com");
+    pub const CHATGPT: Preset = ("ChatGPT", "https://api.openai.com/v1");
+    pub const CLAUDE: Preset = ("Claude", "https://api.anthropic.com/v1");
+    pub const GEMINI: Preset = (
+        "Gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+    );
+    pub const QWEN: Preset = (
+        "通义千问",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    );
+    pub const MAGPIE: Preset = ("Magpie", "http://127.0.0.1:3425/v1");
+    pub const OLLAMA: Preset = ("Ollama", "http://127.0.0.1:11434/v1");
+    pub const LM_STUDIO: Preset = ("LM Studio", "http://127.0.0.1:1234/v1");
+    pub const CUSTOM: Preset = ("自定义", "");
+}
+pub const CHAT_PRESETS: [chat::Preset; 9] = [
+    chat::DEEPSEEK,
+    chat::CHATGPT,
+    chat::CLAUDE,
+    chat::GEMINI,
+    chat::QWEN,
+    chat::MAGPIE,
+    chat::OLLAMA,
+    chat::LM_STUDIO,
+    chat::CUSTOM,
 ];
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -36,7 +58,7 @@ impl Kind {
             Self::Baidu => "https://fanyi-api.baidu.com/api/trans/vip/translate",
             Self::Google => "https://translation.googleapis.com/language/translate/v2",
             Self::DeepL => "https://api-free.deepl.com/v2/translate",
-            Self::Chat => CHAT_PRESETS[0].1,
+            Self::Chat => chat::DEEPSEEK.1,
         }
     }
 }
@@ -58,6 +80,14 @@ pub struct Profile {
     pub limit: Option<Limit>,
 }
 impl Profile {
+    pub fn chat_preset(&self) -> chat::Preset {
+        let url = self.base_url.trim_end_matches('/');
+        let base = url.strip_suffix("/chat/completions").unwrap_or(url);
+        CHAT_PRESETS
+            .into_iter()
+            .find(|(_, address)| base == *address)
+            .unwrap_or(chat::CUSTOM)
+    }
     pub fn preset(kind: Kind) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),

@@ -7,6 +7,7 @@ $stage = Join-Path $root ('target/msix-' + [Guid]::NewGuid().ToString('N'))
 $assets = Join-Path $stage 'Assets'
 New-Item -Type Directory -Path $assets -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'target/release/light-dict.exe') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $root 'assets/providers/LICENSE.txt') -Destination (Join-Path $assets 'Provider-Icons-LICENSE.txt')
 foreach ($name in @('LICENSE.txt', 'NOTICE.txt')) {
     Copy-Item -LiteralPath (Join-Path $root "assets/ocr/$name") -Destination (Join-Path $assets "OCR-$name")
 }

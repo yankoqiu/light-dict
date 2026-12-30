@@ -8,10 +8,10 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{BufReader, BufWriter, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -23,13 +23,22 @@ pub enum Book {
     Local,
     Sample,
     Ec,
+    OpenWordNet,
+    WordNet,
     Phrases,
     Idioms,
     Vocabulary,
     Webster,
+    Cambridge,
+    Oxford,
+    MerriamWebster,
 }
-pub const CATALOG: [Book; 5] = [
+/// User-supplied exports only. These never appear in the download catalog.
+pub const IMPORTS: [Book; 3] = [Book::Cambridge, Book::Oxford, Book::MerriamWebster];
+pub const CATALOG: [Book; 7] = [
     Book::Ec,
+    Book::OpenWordNet,
+    Book::WordNet,
     Book::Phrases,
     Book::Idioms,
     Book::Vocabulary,
@@ -40,11 +49,37 @@ const LEARNING: &str = "https://github.com/tema4p/english-vocabulary";
 const DISK: &str = "无法写入词典，请检查存储空间和目录权限";
 const INVALID: &str = "词典数据异常，请稍后重试";
 const CANCELED: &str = "已取消下载";
-const NET: &str = "无法下载，请检查网络是否能访问 GitHub，再重试";
+const NET: &str = "无法下载，请检查网络能否访问词典来源，再重试";
 const SOURCE: &str = "词典文件大小或校验值不符，已停止安装";
 const MISSING: &str = "未找到这部词典";
 
 struct Asset(&'static str, u64, &'static str);
+
+// Only trust the manifest reviewed and shipped with this application. A
+// change to a remote release cannot change either digest or the install path.
+#[derive(serde::Deserialize)]
+struct Manifest {
+    schema: u32,
+    books: Vec<Package>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Package {
+    id: String,
+    url: String,
+    bytes: u64,
+    sha256: String,
+    database_bytes: u64,
+    database_sha256: String,
+    entries: usize,
+}
+
+static RELEASE: LazyLock<Manifest> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../data/releases.json"))
+        .expect("invalid dictionary manifest")
+});
+
 const EC: &[Asset] = &[
     Asset(
         "skywind3000/ECDICT/39cfb9672c0906b63569e0453c2e6abfb9ab182a/ecdict.csv",
@@ -68,16 +103,26 @@ impl Book {
             Self::Local => "local",
             Self::Sample => "sample",
             Self::Ec => "ecdict",
+            Self::OpenWordNet => "oewn-2026",
+            Self::WordNet => "wordnet",
             Self::Phrases => "phrasal-verbs",
             Self::Idioms => "idioms",
             Self::Vocabulary => "vocabulary",
             Self::Webster => "webster",
+            Self::Cambridge => "cambridge",
+            Self::Oxford => "oxford",
+            Self::MerriamWebster => "merriam-webster",
         }
     }
     pub fn name(self) -> &'static str {
         match self {
             Self::Ec => "ECDICT 英汉词典",
-            Self::Webster => "韦氏英英词典",
+            Self::OpenWordNet => "Open English Wordnet 2026",
+            Self::WordNet => "WordNet 3.1 英英词典",
+            Self::Webster => "韦氏英英词典（历史版）",
+            Self::Cambridge => "剑桥英汉（自备）",
+            Self::Oxford => "牛津高阶（自备）",
+            Self::MerriamWebster => "韦氏（自备）",
             Self::Phrases => "英语短语动词",
             Self::Idioms => "英语习语",
             Self::Vocabulary => "核心英语词汇",
@@ -87,18 +132,24 @@ impl Book {
     }
     pub fn description(self) -> &'static str {
         match self {
-            Self::Ec => "英汉释义、词形变化与英美音标",
-            Self::Webster => "英文原文释义 · 经典历史版本",
-            Self::Phrases => "常用动词搭配与中文释义",
-            Self::Idioms => "日常惯用语与中文释义",
-            Self::Vocabulary => "常用英文单词与简明中译",
-            Self::Local => "从本机导入的词典",
+            Self::Ec => "社区汇编 · 英汉释义、词形变化与英美音标",
+            Self::OpenWordNet => "英英释义与例句 · 收录新词和现代用法",
+            Self::WordNet => "普林斯顿大学 · 英文释义与例句，2011 年版",
+            Self::Webster => "古登堡计划转录本 · 部分词义已过时或缺失",
+            Self::Phrases => "社区学习词表 · 短语动词与简明中译",
+            Self::Idioms => "社区学习词表 · 英语习语与简明中译",
+            Self::Vocabulary => "社区学习词表 · 常用英语单词与简明中译",
+            Self::Local | Self::Cambridge | Self::Oxford | Self::MerriamWebster => {
+                "从本机导入的词典"
+            }
             Self::Sample => "内置示例",
         }
     }
     pub fn source(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::Ec => Some(("ECDICT + ipa-dict", "https://github.com/skywind3000/ECDICT")),
+            Self::OpenWordNet => Some(("Open English Wordnet", "https://en-word.net/downloads")),
+            Self::WordNet => Some(("WordNet 3.1", "https://wordnet.princeton.edu/")),
             Self::Phrases | Self::Idioms | Self::Vocabulary => {
                 Some(("GitHub Vocabulary", LEARNING))
             }
@@ -115,6 +166,33 @@ impl Book {
     fn assets(self) -> &'static [Asset] {
         match self {
             Self::Ec => EC,
+            Self::OpenWordNet => &[Asset(
+                "https://en-word.net/downloads/english-wordnet-2026.zip",
+                9620739,
+                "8A53511788BC8C93192BB4ABB27A9A0BC257CEBE09BFECE2A1F6B364D350FB20",
+            )],
+            Self::WordNet => &[
+                Asset(
+                    "moos/wordnet-db/9e5cbc56523450c50d6655c8ba47bcb9fabf7935/dict/data.noun",
+                    15325523,
+                    "2CAD22FE43461EE7AE61A564AE6A518C57445C8597E53542CADDB5C26A6A5D94",
+                ),
+                Asset(
+                    "moos/wordnet-db/9e5cbc56523450c50d6655c8ba47bcb9fabf7935/dict/data.verb",
+                    2778475,
+                    "EB1CF196DAB6E1B815A1C86FA20C909FB7413B2F34250D7FE60A0FB35EF59E03",
+                ),
+                Asset(
+                    "moos/wordnet-db/9e5cbc56523450c50d6655c8ba47bcb9fabf7935/dict/data.adj",
+                    3167437,
+                    "CA1033BF627EB95F6CBB2864F8990BE8E6A01A3C182E7D7C7094CCF8EAD242CC",
+                ),
+                Asset(
+                    "moos/wordnet-db/9e5cbc56523450c50d6655c8ba47bcb9fabf7935/dict/data.adv",
+                    520168,
+                    "AEA301F39AC1B24BE9A880DBC6CC6331BC5391F58C7525A1B298A13C922F2ED3",
+                ),
+            ],
             Self::Webster => &[Asset(
                 "matthewreagan/WebstersEnglishDictionary/6fb9c92420c3a323e74ffb9d577409f4431cc42a/dictionary_compact.json",
                 22458933,
@@ -138,8 +216,18 @@ impl Book {
             _ => &[],
         }
     }
-    pub fn bytes(self) -> u64 {
+    fn package(self) -> Option<&'static Package> {
+        if RELEASE.schema != 1 || !matches!(self, Self::OpenWordNet | Self::WordNet) {
+            return None;
+        }
+        RELEASE.books.iter().find(|p| p.id == self.id())
+    }
+    fn source_bytes(self) -> u64 {
         self.assets().iter().map(|a| a.1).sum()
+    }
+    pub fn bytes(self) -> u64 {
+        self.package()
+            .map_or_else(|| self.source_bytes(), |p| p.bytes)
     }
     fn path(self, dir: &Path) -> PathBuf {
         dir.join(format!("{}.sqlite", self.id()))
@@ -181,7 +269,7 @@ impl Library {
             };
             lib.push(book, db, false)?;
         }
-        for book in CATALOG {
+        for book in IMPORTS.into_iter().chain(CATALOG) {
             let path = book.path(&lib.dir);
             if path.is_file() && !lib.installed(book) {
                 lib.push(book, Dictionary::open(&path)?, true)?;
@@ -207,10 +295,12 @@ impl Library {
         };
         self.volumes.push(Volume { info, db });
         self.volumes.sort_by_key(|v| match v.info.book {
-            Book::Phrases | Book::Idioms => 0,
+            Book::Cambridge | Book::Oxford | Book::MerriamWebster => 0,
             Book::Local | Book::Ec => 1,
-            Book::Vocabulary => 2,
-            _ => 3,
+            Book::OpenWordNet => 2,
+            Book::WordNet => 3,
+            Book::Phrases | Book::Idioms | Book::Vocabulary => 4,
+            _ => 5,
         });
         Ok(())
     }
@@ -252,7 +342,7 @@ impl Library {
             .volumes
             .iter()
             .position(|v| v.info.book == b && v.info.managed)
-            .ok_or("只能移除在线下载的词典")?;
+            .ok_or("只能移除单独下载或导入的词典")?;
         let path = b.path(&self.dir);
         let marker = self.disabled(b);
         if marker.exists() {
@@ -288,12 +378,23 @@ impl Library {
                 hits.push((rank, e));
             }
         }
-        // A phrase book can precede the main dictionary. Preserve book
-        // order for ties but compare reverse matches across enabled books.
+        // Preserve book order for ties but compare reverse matches across enabled books.
         if self.volumes.len() > 1 && text.contains(query::is_han) {
             hits.sort_by_key(|(rank, _)| *rank);
         }
         Ok(query::route(dictionary::entries(hits), text, source))
+    }
+    pub fn import_csv(&mut self, book: Book, input: impl std::io::Read) -> Result<()> {
+        if !IMPORTS.contains(&book) {
+            return Err("不支持此导入来源");
+        }
+        if self.installed(book) {
+            return Err("这部词典已导入，如需替换请先在词典页移除");
+        }
+        fs::create_dir_all(&self.dir).map_err(|_| DISK)?;
+        let dir = tempfile::tempdir_in(&self.dir).map_err(|_| DISK)?;
+        dictionary::import(input, &dir.path().join("index.sqlite"))?;
+        self.install(Staged { book, dir })
     }
     pub fn install(&mut self, staged: Staged) -> Result<()> {
         let b = staged.book;
@@ -320,6 +421,7 @@ pub struct Staged {
 pub struct Download {
     pub book: Book,
     received: AtomicU64,
+    fallback: AtomicBool,
     cancelled: AtomicBool,
     result: Mutex<Option<Result<()>>>,
 }
@@ -328,6 +430,7 @@ impl Download {
         Self {
             book,
             received: AtomicU64::new(0),
+            fallback: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             result: Mutex::default(),
         }
@@ -349,7 +452,17 @@ impl Download {
         });
     }
     pub fn fraction(&self) -> f32 {
-        self.received.load(Ordering::Relaxed) as f32 / self.book.bytes().max(1) as f32
+        self.received.load(Ordering::Relaxed) as f32 / self.total_bytes().max(1) as f32
+    }
+    pub fn using_fallback(&self) -> bool {
+        self.fallback.load(Ordering::Acquire)
+    }
+    pub fn total_bytes(&self) -> u64 {
+        if self.using_fallback() {
+            self.book.source_bytes()
+        } else {
+            self.book.bytes()
+        }
     }
     fn check(&self) -> Result<()> {
         if self.cancelled() {
@@ -361,6 +474,9 @@ impl Download {
     // Runs on a dedicated worker, never on the GPUI thread. A temporary
     // directory on the destination volume keeps publication atomic.
     pub async fn fetch(&self, root: &Path) -> Result<Staged> {
+        self.fetch_with_package(root, self.book.package()).await
+    }
+    async fn fetch_with_package(&self, root: &Path, package: Option<&Package>) -> Result<Staged> {
         self.check()?;
         if self.book.assets().is_empty() {
             return Err(MISSING);
@@ -369,43 +485,47 @@ impl Download {
         let dir = tempfile::tempdir_in(root).map_err(|_| DISK)?;
         let client = reqwest::Client::builder()
             .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if release_redirect(attempt.previous(), attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
             .connect_timeout(Duration::from_secs(12))
             .read_timeout(Duration::from_secs(25))
             .timeout(Duration::from_secs(300))
             .user_agent("LightDict/0.1")
             .build()
             .map_err(|_| NET)?;
+        if let Some(package) = package {
+            match self.fetch_index(&client, package, dir.path()).await {
+                Ok(()) => {
+                    self.check()?;
+                    return Ok(Staged {
+                        book: self.book,
+                        dir,
+                    });
+                }
+                Err(NET | SOURCE | INVALID) => {
+                    // Discard the entire attempt before rebuilding from the
+                    // independently pinned sources. Never retry a user cancel.
+                    self.check()?;
+                    self.received.store(0, Ordering::Relaxed);
+                    self.fallback.store(true, Ordering::Release);
+                }
+                Err(e) => return Err(e),
+            }
+        }
         for (i, Asset(path, len, digest)) in self.book.assets().iter().enumerate() {
             self.check()?;
-            let mut res = client
-                .get(format!("https://raw.githubusercontent.com/{path}"))
-                .send()
-                .await
-                .map_err(|_| NET)?;
-            if !res.status().is_success() {
-                return Err(NET);
-            }
-            if res.content_length().is_some_and(|n| n != *len) {
-                return Err(SOURCE);
-            }
-            let mut file =
-                BufWriter::new(File::create(dir.path().join(i.to_string())).map_err(|_| DISK)?);
-            let mut sha = Sha256::new();
-            let mut size = 0;
-            while let Some(chunk) = res.chunk().await.map_err(|_| NET)? {
-                self.check()?;
-                size += chunk.len() as u64;
-                if size > *len {
-                    return Err(SOURCE);
-                }
-                file.write_all(&chunk).map_err(|_| DISK)?;
-                sha.update(&chunk);
-                self.received
-                    .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-            }
-            file.flush().map_err(|_| DISK)?;
-            verify(size, *len, sha, digest)?;
+            let url = if path.starts_with("https://") {
+                path.to_string()
+            } else {
+                format!("https://raw.githubusercontent.com/{path}")
+            };
+            self.download(&client, &url, &dir.path().join(i.to_string()), *len, digest)
+                .await?;
         }
         self.check()?;
         build(self.book, dir.path(), &self.cancelled)?;
@@ -415,6 +535,108 @@ impl Download {
             dir,
         })
     }
+    async fn download(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        path: &Path,
+        len: u64,
+        digest: &str,
+    ) -> Result<()> {
+        self.check()?;
+        let mut res = client.get(url).send().await.map_err(|_| NET)?;
+        if !res.status().is_success() {
+            return Err(NET);
+        }
+        if res.content_length().is_some_and(|n| n != len) {
+            return Err(SOURCE);
+        }
+        let mut file = BufWriter::new(File::create(path).map_err(|_| DISK)?);
+        let mut sha = Sha256::new();
+        let mut size = 0;
+        while let Some(chunk) = res.chunk().await.map_err(|_| NET)? {
+            self.check()?;
+            size += chunk.len() as u64;
+            if size > len {
+                return Err(SOURCE);
+            }
+            file.write_all(&chunk).map_err(|_| DISK)?;
+            sha.update(&chunk);
+            self.received
+                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        }
+        file.flush().map_err(|_| DISK)?;
+        verify(size, len, sha, digest)
+    }
+    async fn fetch_index(
+        &self,
+        client: &reqwest::Client,
+        package: &Package,
+        dir: &Path,
+    ) -> Result<()> {
+        let tmp = tempfile::tempdir_in(dir).map_err(|_| DISK)?;
+        let archive = tmp.path().join("package.zip");
+        self.download(
+            client,
+            &package.url,
+            &archive,
+            package.bytes,
+            &package.sha256,
+        )
+        .await?;
+        self.check()?;
+        let db = tmp.path().join("verified.sqlite");
+        self.unpack_index(package, &archive, &db)?;
+        fs::rename(db, dir.join("index.sqlite")).map_err(|_| DISK)
+    }
+    fn unpack_index(&self, package: &Package, archive: &Path, db: &Path) -> Result<()> {
+        let mut zip =
+            zip::ZipArchive::new(File::open(archive).map_err(|_| DISK)?).map_err(|_| INVALID)?;
+        let mut member = zip
+            .by_name(&format!("{}.sqlite", self.book.id()))
+            .map_err(|_| INVALID)?;
+        if member.size() != package.database_bytes {
+            return Err(SOURCE);
+        }
+        let mut file = BufWriter::new(File::create(db).map_err(|_| DISK)?);
+        let mut buf = [0; 32 * 1024];
+        let mut size = 0;
+        let mut sha = Sha256::new();
+        loop {
+            self.check()?;
+            let n = member.read(&mut buf).map_err(|_| INVALID)?;
+            if n == 0 {
+                break;
+            }
+            size += n as u64;
+            if size > package.database_bytes {
+                return Err(SOURCE);
+            }
+            sha.update(&buf[..n]);
+            file.write_all(&buf[..n]).map_err(|_| DISK)?;
+        }
+        file.flush().map_err(|_| DISK)?;
+        drop(file);
+        verify(size, package.database_bytes, sha, &package.database_sha256)?;
+        let count = Dictionary::open(db)
+            .and_then(|db| db.count())
+            .map_err(|_| INVALID)?;
+        if count == 0 || count != package.entries {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+}
+fn release_redirect(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
+    matches!(previous, [from] if from.scheme() == "https"
+        && from.host_str() == Some("github.com")
+        && from.path().starts_with("/yankoqiu/light-dict-data/releases/download/"))
+        && next.scheme() == "https"
+        && next.port().is_none()
+        && matches!(
+            next.host_str(),
+            Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")
+        )
 }
 fn verify(size: u64, expected: u64, sha: Sha256, digest: &str) -> Result<()> {
     if size != expected
@@ -439,6 +661,67 @@ impl std::io::Read for SourceFile<'_> {
         self.0.read(buf)
     }
 }
+// WordNet data.* stores one synset per line. The word count is hexadecimal
+// and each lemma is followed by a lexical ID. Pointers precede the gloss.
+fn wordnet(
+    input: impl BufRead,
+    entries: &mut std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    for line in input.lines() {
+        let line = line.map_err(|_| INVALID)?;
+        if line.is_empty() || line.starts_with(' ') {
+            continue; // blank separator or license header
+        }
+        let (record, gloss) = line.split_once('|').ok_or(INVALID)?;
+        let mut fields = record.split_ascii_whitespace();
+        let pos = match fields.nth(2) {
+            Some("n") => "n.",
+            Some("v") => "v.",
+            Some("a" | "s") => "adj.",
+            Some("r") => "adv.",
+            _ => return Err(INVALID),
+        };
+        let count = u8::from_str_radix(fields.next().ok_or(INVALID)?, 16).map_err(|_| INVALID)?;
+        for _ in 0..count {
+            let lemma = fields.next().ok_or(INVALID)?;
+            fields.next().ok_or(INVALID)?;
+            let word = ["(a)", "(p)", "(ip)"]
+                .iter()
+                .find_map(|suffix| lemma.strip_suffix(suffix))
+                .unwrap_or(lemma)
+                .replace('_', " ");
+            let senses = entries.entry(word).or_default();
+            if !senses.is_empty() {
+                senses.push('\n');
+            }
+            senses.push_str(pos);
+            senses.push(' ');
+            senses.push_str(gloss.trim());
+        }
+    }
+    Ok(())
+}
+// Only read the four expected data files from the verified release. Never
+// use archive paths as output paths. Reuse the WNDB importer for both editions.
+fn unpack_oewn(dir: &Path, stop: &AtomicBool) -> Result<()> {
+    let file = File::open(dir.join("0")).map_err(|_| DISK)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|_| INVALID)?;
+    for part in ["noun", "verb", "adj", "adv"] {
+        let name = format!("data.{part}");
+        let mut member = archive
+            .by_name(&format!("oewn2026/{name}"))
+            .map_err(|_| INVALID)?;
+        if member.size() > 32 * 1024 * 1024 {
+            return Err(INVALID);
+        }
+        let mut dest = File::create(dir.join(name)).map_err(|_| DISK)?;
+        if stop.load(Ordering::Relaxed) {
+            return Err(CANCELED);
+        }
+        std::io::copy(&mut member, &mut dest).map_err(|_| INVALID)?;
+    }
+    Ok(())
+}
 fn build(book: Book, dir: &Path, stop: &AtomicBool) -> Result<()> {
     let path = dir.join("index.sqlite");
     let open = |name: &str| {
@@ -456,7 +739,23 @@ fn build(book: Book, dir: &Path, stop: &AtomicBool) -> Result<()> {
             csv.write_record([word.trim(), sense.trim()])
                 .map_err(|_| DISK)
         };
-        if book == Book::Webster {
+        let wn_files = match book {
+            Book::OpenWordNet => {
+                unpack_oewn(dir, stop)?;
+                Some(["data.noun", "data.verb", "data.adj", "data.adv"])
+            }
+            Book::WordNet => Some(["0", "1", "2", "3"]),
+            _ => None,
+        };
+        if let Some(files) = wn_files {
+            let mut entries = std::collections::BTreeMap::new();
+            for file in files {
+                wordnet(BufReader::new(open(file)?), &mut entries)?;
+            }
+            for (word, senses) in entries {
+                emit(&word, &senses)?;
+            }
+        } else if book == Book::Webster {
             let words: std::collections::BTreeMap<String, String> =
                 serde_json::from_reader(BufReader::new(open("0")?)).map_err(|_| INVALID)?;
             for (word, sense) in words {
@@ -475,6 +774,22 @@ fn build(book: Book, dir: &Path, stop: &AtomicBool) -> Result<()> {
         csv.flush().map_err(|_| DISK)?;
         drop(csv);
         dictionary::import(open("import.csv")?, &path)?;
+        if let Some(files) = wn_files {
+            // Keep the original copyright and license in the installed copy.
+            let notice = BufReader::new(open(files[0])?)
+                .lines()
+                .map_while(|line| line.ok().filter(|s| s.starts_with(' ')))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if notice.is_empty() {
+                return Err(INVALID);
+            }
+            let db = rusqlite::Connection::open(&path).map_err(|_| DISK)?;
+            db.execute("CREATE TABLE license(notice TEXT)", [])
+                .map_err(|_| DISK)?;
+            db.execute("INSERT INTO license VALUES(?1)", [notice])
+                .map_err(|_| DISK)?;
+        }
     }
     if Dictionary::open(&path)?.count()? == 0 {
         return Err(INVALID);
@@ -485,6 +800,135 @@ fn build(book: Book, dir: &Path, stop: &AtomicBool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_pins_only_the_supported_indexes() {
+        assert_eq!(RELEASE.books.len(), 2);
+        for b in [Book::OpenWordNet, Book::WordNet] {
+            let p = b.package().unwrap();
+            assert!(p.bytes > 0 && p.database_bytes > 0 && p.entries > 0);
+            assert_eq!(b.bytes(), p.bytes);
+            assert!(
+                p.url
+                    .starts_with("https://github.com/yankoqiu/light-dict-data/releases/download/")
+            );
+            assert!(p.url.ends_with(&format!("/{}.sqlite.zip", b.id())));
+            for digest in [&p.sha256, &p.database_sha256] {
+                assert_eq!(digest.len(), 64);
+                assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+            }
+        }
+    }
+
+    #[test]
+    fn only_release_downloads_can_redirect_to_the_asset_host_once() {
+        let url = |s: &str| reqwest::Url::parse(s).unwrap();
+        let from = url(&Book::OpenWordNet.package().unwrap().url);
+        let to = url("https://release-assets.githubusercontent.com/download");
+        let first = std::slice::from_ref(&from);
+        assert!(release_redirect(first, &to));
+        for destination in [
+            "http://release-assets.githubusercontent.com/file",
+            "https://objects.githubusercontent.com:8080/file",
+            "https://release-assets.githubusercontent.com.example.org/file",
+        ] {
+            assert!(!release_redirect(first, &url(destination)));
+        }
+        assert!(!release_redirect(
+            &[url("https://en-word.net/downloads/file")],
+            &to
+        ));
+        assert!(!release_redirect(&[from, to.clone()], &to));
+    }
+
+    #[test]
+    fn index_is_verified_before_sqlite_is_opened() {
+        let root = tempfile::tempdir().unwrap();
+        let task = Download::new(Book::WordNet);
+        let mut manifest: Manifest =
+            serde_json::from_str(include_str!("../data/releases.json")).unwrap();
+        let p = manifest
+            .books
+            .iter_mut()
+            .find(|p| p.id == task.book.id())
+            .unwrap();
+        let archive = root.path().join("book.zip");
+        let db = root.path().join("index.sqlite");
+        let mut writer = zip::ZipWriter::new(File::create(&archive).unwrap());
+        writer
+            .start_file("wordnet.sqlite", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"bad").unwrap();
+        drop(writer.finish().unwrap());
+        assert_eq!(task.unpack_index(p, &archive, &db), Err(SOURCE));
+        assert!(!db.exists());
+        p.database_bytes = 3;
+        assert_eq!(task.unpack_index(p, &archive, &db), Err(SOURCE));
+        task.cancel();
+        assert_eq!(task.unpack_index(p, &archive, &db), Err(CANCELED));
+    }
+
+    #[tokio::test]
+    #[ignore = "Downloads both WordNet packages and rebuilds them from pinned sources"]
+    async fn live_release_fallback() {
+        let mut manifest: Manifest =
+            serde_json::from_str(include_str!("../data/releases.json")).unwrap();
+        for b in [Book::OpenWordNet, Book::WordNet] {
+            let root = tempfile::tempdir().unwrap();
+            let task = Download::new(b);
+            let original = task.fetch(root.path()).await.unwrap();
+            assert!(!task.using_fallback(), "{b:?} release unavailable");
+            let bad = manifest.books.iter_mut().find(|p| p.id == b.id()).unwrap();
+            if b == Book::OpenWordNet {
+                bad.database_sha256 = "0".repeat(64);
+            } else {
+                bad.url.push_str(".missing");
+            }
+            let retry = Download::new(b);
+            let rebuilt = retry
+                .fetch_with_package(root.path(), Some(bad))
+                .await
+                .unwrap();
+            assert!(retry.using_fallback());
+            assert_eq!(retry.fraction(), 1.);
+            let db = rusqlite::Connection::open(original.dir.path().join("index.sqlite")).unwrap();
+            db.execute(
+                "ATTACH DATABASE ?1 AS rebuilt",
+                [rebuilt.dir.path().join("index.sqlite").to_str().unwrap()],
+            )
+            .unwrap();
+            for table in ["entry", "form", "accent", "zh_term"] {
+                let sql = format!(
+                    "SELECT NOT EXISTS(SELECT * FROM main.{table} EXCEPT SELECT * FROM rebuilt.{table}) AND NOT EXISTS(SELECT * FROM rebuilt.{table} EXCEPT SELECT * FROM main.{table})"
+                );
+                assert!(
+                    db.query_row(&sql, [], |row| row.get::<_, bool>(0)).unwrap(),
+                    "{b:?} {table} differs"
+                );
+            }
+            let license: String = db
+                .query_row("SELECT notice FROM main.license", [], |row| row.get(0))
+                .unwrap();
+            assert!(license.contains("Copyright 2011") && license.contains("Source: https://"));
+            eprintln!("{b:?} verified release and fallback match");
+        }
+    }
+
+    #[test]
+    fn wordnet_groups_senses_and_decodes_phrases() {
+        let mut words = std::collections::BTreeMap::new();
+        wordnet(b"  1 License\n000001 00 s 02 ready(p) 0 all_set(ip) 1 000 | prepared\n000002 00 v 01 ready 0 000 | prepare for use\n".as_slice(), &mut words).unwrap();
+        assert_eq!(words["all set"], "adj. prepared");
+        assert_eq!(words["ready"], "adj. prepared\nv. prepare for use");
+        // Each data file in the 2026 WNDB archive ends with a blank line.
+        wordnet(
+            b"000003 00 n 01 test 0 000 | an example\n\n".as_slice(),
+            &mut words,
+        )
+        .unwrap();
+        assert_eq!(words["test"], "n. an example");
+        assert!(wordnet(b"bad record".as_slice(), &mut words).is_err());
+    }
     #[test]
     fn corrupt_or_truncated_downloads_are_rejected() {
         let digest = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
@@ -523,7 +967,8 @@ mod tests {
             panic!()
         };
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].book, b.name());
+        assert_eq!(hits[0].book, Book::Local.name());
+        assert_eq!(hits[1].book, b.name());
         let query::Route::Found(hits) = lib.lookup("名字", Source::Input).unwrap() else {
             panic!()
         };

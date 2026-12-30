@@ -11,6 +11,7 @@ for size in 16 32 128 256 512; do
     sips -z "$((size*2))" "$((size*2))" assets/light-dict.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/LightDict.icns"
+cp assets/providers/LICENSE.txt "$app/Contents/Resources/Provider-Icons-LICENSE.txt"
 version=$(cargo pkgid | sed 's/.*[#@]//')
 plist=$app/Contents/Info.plist
 cp packaging/macos/Info.plist "$plist"

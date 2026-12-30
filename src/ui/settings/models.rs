@@ -309,6 +309,7 @@ impl Panel {
     }
 
     fn choose_model(&mut self, name: &SharedString, w: &mut Window, cx: &mut Context<Self>) {
+        self.reset_test();
         let e = self.editing();
         e.extra.update(cx, |v, cx| v.set_value(name.clone(), w, cx));
         w.focus(&e.focus, cx);

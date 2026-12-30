@@ -58,6 +58,7 @@ pub(crate) fn search_size() -> Size<Pixels> {
 enum Update {
     Lookup(u64, Result<Route>),
     Models(u64, Result<Vec<String>>),
+    Tested(u64, Result<()>, String),
     Word(u64, Result<Route>),
     Delta(u64, String),
     Finish(u64, Action, Result<String>),
@@ -395,6 +396,12 @@ impl Panel {
         match msg {
             Update::Voices(v) => self.voices = v,
             Update::Models(id, result) => self.models_received(id, result, cx),
+            Update::Tested(id, result, usage) if self.jobs.current(id) => {
+                self.stop_request();
+                if let Some(editor) = &mut self.editor {
+                    editor.tested(result, usage);
+                }
+            }
             Update::Word(id, result) => self.reader.receive(id, result),
             Update::Alert(e) if self.editor.is_some() => self.flash(e, cx),
             Update::Alert(e) => self.notice = e.into(),
@@ -425,8 +432,6 @@ impl Panel {
                 self.busy = false;
                 self.jobs.cancel();
                 match r {
-                    Ok(_) if self.editor.is_some() => self.flash("连接成功", cx),
-                    Err(e) if self.editor.is_some() => self.flash(e, cx),
                     Ok(text) if action == Action::Translate => self.translation = text,
                     Ok(text) => self.analysis = text,
                     Err(e) => {
@@ -628,25 +633,25 @@ impl Panel {
             );
         let (title, subview, content, id) = match self.page {
             Page::General => (
-                "常规设置",
+                div().child("常规设置"),
                 false,
                 e.general(&self.config, cx),
                 "general-page",
             ),
             Page::Services if e.form_open => (
-                e.form_title(),
+                e.form_title(cx),
                 true,
                 e.render_form(&self.config, cx),
                 "form-page",
             ),
             Page::Services => (
-                "翻译服务",
+                div().child("翻译服务"),
                 false,
                 e.providers(&self.config, cx),
                 "providers-page",
             ),
             Page::Library => (
-                self.library_title(),
+                div().child(self.library_title()),
                 self.browser.is_some(),
                 self.shelf(cx),
                 if self.browser.is_some() {
@@ -677,7 +682,6 @@ impl Panel {
                             .child(title),
                     ),
             )
-            .when(self.busy, |s| s.child(small(cx, "正在测试…")))
             .when(exit_on_escape, |v| v.child(self.escape_key("退出", cx)))
             .when(!exit_on_escape, |v| {
                 v.child(tool("close", Glyph::Close, "", cx, |p, _, _| {
@@ -705,7 +709,7 @@ impl Panel {
                     )),
             )
             .when(self.page == Page::Services && e.form_open, |s| {
-                s.child(e.form_actions(&self.config, cx))
+                s.child(e.form_actions(&self.config, self.busy, cx))
             })
             .when(!self.notice.is_empty(), |s| s.child(self.notice_view(cx)));
         row().gap_0().size_full().child(sidebar).child(main)

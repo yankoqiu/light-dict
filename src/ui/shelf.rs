@@ -1,6 +1,6 @@
 use super::*;
 use gpui_component::input::Input;
-use light_dict::catalog::{Book, CATALOG, Info};
+use light_dict::catalog::{Book, CATALOG, IMPORTS, Info};
 
 const PAGE: usize = 7;
 pub(super) struct Browser {
@@ -15,9 +15,14 @@ pub(super) struct Browser {
 fn cover(b: Book) -> Div {
     let (label, color) = match b {
         Book::Ec => ("英", 0x1769bf),
+        Book::OpenWordNet => ("En", 0x245892),
+        Book::WordNet => ("Wn", 0x145b56),
         Book::Idioms => ("Id", 0xd06944),
         Book::Phrases => ("V", 0x14796e),
         Book::Webster => ("W", 0x8d4057),
+        Book::Cambridge => ("C", 0x264888),
+        Book::Oxford => ("O", 0x102c52),
+        Book::MerriamWebster => ("M", 0x922c41),
         Book::Vocabulary => ("Aa", 0x6951af),
         _ => ("词", 0x426892),
     };
@@ -69,6 +74,14 @@ fn credit(cx: &App, b: Book) -> Div {
         .gap_1p5()
         .when_some(b.source(), |v, (name, url)| {
             v.child(link(cx, ("credit", b as usize), name, url))
+        })
+        .when(b == Book::OpenWordNet, |v| {
+            v.child(link(
+                cx,
+                "oewn-license",
+                "CC BY 4.0 ↗",
+                "https://creativecommons.org/licenses/by/4.0/",
+            ))
         })
         .when(b.learning(), |v| {
             v.child(link(
@@ -181,7 +194,9 @@ impl Panel {
                                 format!(
                                     "{} 个词条   ·   {}",
                                     count(info.count),
-                                    if info.managed {
+                                    if IMPORTS.contains(&b) {
+                                        "本地导入"
+                                    } else if info.managed {
                                         "已下载"
                                     } else if b == Book::Sample {
                                         "内置"
@@ -211,17 +226,19 @@ impl Panel {
         let active = task.as_ref().filter(|j| j.result().is_none());
         let failed = task.as_ref().and_then(|j| j.result()).and_then(|r| r.err());
         let mut details = column().gap_0p5().flex_1().min_w_0().child(
-            row()
-                .flex_wrap()
-                .child(heading(b.name()))
-                .child(small(cx, bytes(b.bytes()))),
+            row().flex_wrap().child(heading(b.name())).child(small(
+                cx,
+                bytes(active.map_or_else(|| b.bytes(), |j| j.total_bytes())),
+            )),
         );
         if let Some(job) = active {
             let fraction = job.fraction().clamp(0., 1.);
             let state = if job.cancelled() {
                 "正在取消…".into()
             } else if fraction >= 1. {
-                "正在建立索引…".into()
+                "正在安装词典…".into()
+            } else if job.using_fallback() {
+                format!("正从备用来源下载  {:.0}%", fraction * 100.)
             } else {
                 format!("正在下载  {:.0}%", fraction * 100.)
             };
@@ -300,14 +317,7 @@ impl Panel {
             }
             list = list.child(self.book_row(info, cx));
         }
-        let mut more = well(cx);
-        for (i, b) in remaining.iter().enumerate() {
-            if i > 0 {
-                more = more.child(rule(cx))
-            }
-            more = more.child(self.store_row(*b, cx));
-        }
-        column()
+        let mut shelf = column()
             .gap_2()
             .child(
                 row()
@@ -318,46 +328,47 @@ impl Panel {
                         format!("已启用 {} 部", books.iter().filter(|i| i.enabled).count()),
                     )),
             )
-            .child(list)
-            .when(!remaining.is_empty(), |v| {
-                v.child(
-                    row()
-                        .mt_2()
-                        .justify_between()
-                        .child(heading("在线词典"))
-                        .child(small(cx, "下载后即可离线查询")),
-                )
-                .child(more)
-            })
-            .when(!remaining.is_empty(), |v| {
-                v.child(
-                    column()
-                        .gap_1()
-                        .child(
-                            row()
-                                .flex_wrap()
-                                .when(
-                                    remaining.contains(&Book::Ec)
-                                        || remaining.contains(&Book::Webster),
-                                    |s| s.child(small(cx, "来源")),
-                                )
-                                .when(remaining.contains(&Book::Ec), |s| {
-                                    s.child(credit(cx, Book::Ec))
-                                })
-                                .when(remaining.contains(&Book::Webster), |s| {
-                                    s.child(credit(cx, Book::Webster))
-                                }),
-                        )
-                        .when(remaining.iter().any(|b| b.learning()), |v| {
-                            v.child(
-                                row()
-                                    .flex_wrap()
-                                    .child(credit(cx, Book::Phrases))
-                                    .child(small(cx, "仅供非商业使用，已转换为本机索引。")),
-                            )
-                        }),
-                )
-            })
+            .child(list);
+        for (supplement, title, hint) in [
+            (false, "常用词典", "免费下载 · 离线查询"),
+            (true, "补充资料", "社区学习词表与历史版本"),
+        ] {
+            let mut items = well(cx);
+            let mut sources = row().flex_wrap().child(small(cx, "来源"));
+            let mut learning = false;
+            let mut empty = true;
+            for &b in &remaining {
+                if (b.learning() || b == Book::Webster) != supplement {
+                    continue;
+                }
+                if !empty {
+                    items = items.child(rule(cx));
+                }
+                empty = false;
+                items = items.child(self.store_row(b, cx));
+                if !b.learning() || !learning {
+                    sources = sources.child(credit(cx, b));
+                }
+                learning |= b.learning();
+            }
+            if !empty {
+                shelf = shelf
+                    .child(
+                        row()
+                            .mt_2()
+                            .justify_between()
+                            .flex_wrap()
+                            .child(heading(title))
+                            .child(small(cx, hint)),
+                    )
+                    .child(items)
+                    .child(sources)
+                    .when(learning, |v| {
+                        v.child(small(cx, "社区学习词表仅供非商业使用，已转换为本机索引。"))
+                    });
+            }
+        }
+        shelf
     }
     fn browse(&self, b: &Browser, info: Info, cx: &Context<Self>) -> Div {
         let c = palette(cx);
@@ -375,6 +386,9 @@ impl Panel {
                     .child(small(cx, format!("{} 个词条", count(info.count))))
                     .child(credit(cx, b.book)),
             )
+            .when(b.book.source().is_some(), |v| {
+                v.child(small(cx, b.book.description()))
+            })
             .when(b.book.learning(), |v| {
                 v.child(small(cx, "仅供非商业使用，原始数据已转换为词条索引。"))
             })
@@ -510,7 +524,7 @@ impl Panel {
                             match r {
                                 Ok(()) => {
                                     p.browser = None;
-                                    p.flash("已移除下载的词典", cx)
+                                    p.flash("已移除词典", cx)
                                 }
                                 Err(e) => p.flash(e, cx),
                             }

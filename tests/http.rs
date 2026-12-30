@@ -2,7 +2,7 @@ use light_dict::{
     Result,
     budget::{Ledger, Limit, Unit},
     credentials::Secrets,
-    http::execute,
+    http::{execute, test_service},
     settings::{Kind, Profile},
     translator::{Direction, Jobs, Request},
 };
@@ -41,6 +41,14 @@ fn request() -> Request {
     Request::translation("Test this text.".into(), Direction::EnZh)
 }
 fn serve(listener: TcpListener, reply: &'static str) -> std::thread::JoinHandle<()> {
+    serve_translation(listener, reply, "Test this text.", None)
+}
+fn serve_translation(
+    listener: TcpListener,
+    reply: &'static str,
+    text: &'static str,
+    auth: Option<&'static str>,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream
@@ -55,7 +63,12 @@ fn serve(listener: TcpListener, reply: &'static str) -> std::thread::JoinHandle<
             if let Some(at) = req.windows(4).position(|s| s == b"\r\n\r\n") {
                 let header = std::str::from_utf8(&req[..at]).unwrap().to_lowercase();
                 assert!(header.starts_with("post /v1/chat/completions "));
-                assert!(!header.contains("authorization:"));
+                assert_eq!(
+                    header
+                        .lines()
+                        .find_map(|l| l.strip_prefix("authorization: ")),
+                    auth
+                );
                 let len: usize = header
                     .lines()
                     .find_map(|line| line.strip_prefix("content-length: "))
@@ -64,7 +77,8 @@ fn serve(listener: TcpListener, reply: &'static str) -> std::thread::JoinHandle<
                     .unwrap();
                 if req.len() >= at + 4 + len {
                     let data: serde_json::Value = serde_json::from_slice(&req[at + 4..]).unwrap();
-                    assert_eq!(data["messages"][1]["content"], "Test this text.");
+                    assert_eq!(data["messages"][1]["content"], text);
+                    assert_eq!(data["model"], "offline-fixture");
                     assert_eq!(data["messages"].as_array().unwrap().len(), 2);
                     assert!(data.get("tools").is_none());
                     break;
@@ -74,6 +88,78 @@ fn serve(listener: TcpListener, reply: &'static str) -> std::thread::JoinHandle<
         stream.write_all(reply.as_bytes()).unwrap();
     })
 }
+#[tokio::test]
+async fn service_test_uses_the_draft_and_counts_one_real_translation() {
+    let (mut p, listener) = local();
+    p.credential_ref = Some("old-service".into());
+    let server = serve_translation(
+        listener,
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"你好\"}}]}",
+        "Hello.",
+        Some("bearer draft-key"),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::new(dir.path());
+    let mut jobs = Jobs::default();
+    test_service(&p, " draft-key ", &NoSecrets, &ledger, jobs.begin().1)
+        .await
+        .unwrap();
+    server.join().unwrap();
+    let usage = ledger.usage(&p.id, None).unwrap();
+    assert_eq!((usage.calls, usage.chars, usage.uncertain), (1, 6, 0));
+    assert_eq!(
+        test_service(&p, "draft-key", &NoSecrets, &ledger, jobs.begin().1).await,
+        Err("已达本机用量上限")
+    );
+}
+
+#[tokio::test]
+async fn service_test_rejects_unbound_credentials_and_cancelled_jobs_before_io() {
+    let (mut p, listener) = local();
+    p.credential_ref = Some(format!("{}|https://other.test/v1/chat/completions", p.id));
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::new(dir.path());
+    let mut jobs = Jobs::default();
+    assert!(
+        test_service(&p, "", &NoSecrets, &ledger, jobs.begin().1)
+            .await
+            .is_err()
+    );
+    let (_, cancel) = jobs.begin();
+    jobs.cancel();
+    assert_eq!(
+        test_service(&p, "key", &NoSecrets, &ledger, cancel).await,
+        Err("已取消")
+    );
+    assert_eq!(ledger.usage(&p.id, None).unwrap().calls, 0);
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err());
+}
+
+#[tokio::test]
+async fn service_test_requires_a_valid_translation() {
+    for (reply, expected) in [
+        (
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+            "未收到有效译文",
+        ),
+        (
+            "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\nprivate",
+            "凭据无效，请检查密钥",
+        ),
+    ] {
+        let (p, listener) = local();
+        let server = serve_translation(listener, reply, "Hello.", None);
+        let dir = tempfile::tempdir().unwrap();
+        let mut jobs = Jobs::default();
+        assert_eq!(
+            test_service(&p, "", &NoSecrets, &Ledger::new(dir.path()), jobs.begin().1).await,
+            Err(expected)
+        );
+        server.join().unwrap();
+    }
+}
+
 #[tokio::test]
 async fn stream_commits_once_and_reserves_before_io() {
     let (mut p, listener) = local();

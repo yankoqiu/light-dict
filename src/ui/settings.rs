@@ -10,7 +10,7 @@ use gpui_component::{
 use light_dict::{
     budget::{Limit, Unit, month},
     credentials::{Secrets, update_key},
-    settings::{CHAT_PRESETS, DEEPL_PRO, Kind, Profile},
+    settings::{CHAT_PRESETS, DEEPL_PRO, Kind, Profile, chat},
 };
 use light_dict::{hotkeys::Chord, speech::AccentDisplay};
 use models::ModelPicker;
@@ -155,6 +155,7 @@ fn color_choices(picker: &Entity<ColorPickerState>, current: u32, cx: &Context<P
 }
 
 pub(super) struct Editor {
+    test_result: Option<Result<()>>,
     models: ModelPicker,
     color: Entity<ColorPickerState>,
     _changes: Vec<Subscription>,
@@ -188,6 +189,21 @@ impl Editor {
         editor.form_open = false;
         editor
     }
+    fn usage_text(id: &str, monthly: bool) -> String {
+        light_dict::data_dir()
+            .and_then(|d| Ledger::new(&d).usage(id, monthly.then_some(month().as_str())))
+            .map(|u| {
+                format!(
+                    "{}估算   {} 次  ·  {} 字符  ·  {} 已报告 Token  ·  {} 次未确认",
+                    if monthly { "本月" } else { "累计" },
+                    u.calls,
+                    u.chars,
+                    u.tokens,
+                    u.uncertain
+                )
+            })
+            .unwrap_or_else(str::to_owned)
+    }
     fn edit(s: &Settings, p: Profile, w: &mut Window, cx: &mut Context<Panel>) -> Self {
         let l = p.limit.unwrap_or(Limit {
             unit: Unit::Requests,
@@ -195,19 +211,7 @@ impl Editor {
             max: 0,
         });
         let usage = if s.profiles.iter().any(|v| v.id == p.id) {
-            light_dict::data_dir()
-                .and_then(|d| Ledger::new(&d).usage(&p.id, l.monthly.then_some(month().as_str())))
-                .map(|u| {
-                    format!(
-                        "{}估算   {} 次  ·  {} 字符  ·  {} 已报告 Token  ·  {} 次未确认",
-                        if l.monthly { "本月" } else { "累计" },
-                        u.calls,
-                        u.chars,
-                        u.tokens,
-                        u.uncertain
-                    )
-                })
-                .unwrap_or_else(str::to_owned)
+            Self::usage_text(&p.id, l.monthly)
         } else {
             String::new()
         };
@@ -269,6 +273,7 @@ impl Editor {
                             cx.notify()
                         }
                         InputEvent::Change => {
+                            panel.reset_test();
                             let e = panel.editing();
                             if e.profile.kind == Kind::Chat && (field == &e.url || field == &e.key)
                             {
@@ -316,6 +321,7 @@ impl Editor {
             }
         }));
         Self {
+            test_result: None,
             models: ModelPicker::new(w, cx, &mut changes),
             color,
             _changes: changes,
@@ -341,6 +347,11 @@ impl Editor {
     }
     fn draft(&self, cx: &App) -> Profile {
         let mut p = self.profile.clone();
+        p.limit = value(&self.max, cx).parse().ok().map(|max| Limit {
+            max,
+            monthly: self.monthly,
+            unit: self.unit,
+        });
         p.base_url = value(&self.url, cx);
         if p.kind == Kind::Chat {
             p.model = value(&self.extra, cx)
@@ -661,7 +672,7 @@ impl Panel {
         first.update(cx, |v, cx| v.focus(w, cx));
         cx.notify();
     }
-    fn save_service(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn validate_service(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         self.editing().attempted = true;
         if let Some((field, message)) = self.editing().issues(cx).into_iter().next() {
             self.flash(message, cx);
@@ -670,9 +681,12 @@ impl Panel {
             }
             field.update(cx, |v, cx| v.focus(w, cx));
             cx.notify();
-            return;
+            return false;
         }
-        if self.services.preview {
+        true
+    }
+    fn save_service(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.validate_service(w, cx) || self.services.preview {
             return;
         }
         self.jobs.cancel();
@@ -683,16 +697,6 @@ impl Panel {
             let e = self.editor.as_ref().ok_or("请打开设置")?;
             {
                 let mut p = e.draft(cx);
-                let max = value(&e.max, cx);
-                p.limit = if max.is_empty() {
-                    None
-                } else {
-                    Some(Limit {
-                        max: max.parse().map_err(|_| "请输入正整数上限")?,
-                        monthly: e.monthly,
-                        unit: e.unit,
-                    })
-                };
                 p.validate()?;
                 let old = s.profiles.iter().find(|o| o.id == p.id);
                 let secret = value(&e.key, cx);

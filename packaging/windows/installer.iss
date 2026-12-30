@@ -34,6 +34,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\..\target\release\light-dict.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\providers\LICENSE.txt"; DestDir: "{app}"; DestName: "Provider-Icons-LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\assets\ocr\LICENSE.txt"; DestDir: "{app}"; DestName: "OCR-LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\assets\ocr\NOTICE.txt"; DestDir: "{app}"; DestName: "OCR-NOTICE.txt"; Flags: ignoreversion
 

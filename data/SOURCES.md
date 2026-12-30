@@ -4,11 +4,35 @@
 
 ## 应用内在线词典
 
-词典页使用内置清单，只连接固定版本的 HTTPS 数据文件，不接受重定向。数据在临时目录中按字节数和 SHA-256 验证，成功生成 SQLite 索引后才加入用户数据目录下的 `dictionaries`。版本、校验值和文件名见 [catalog.rs](../src/catalog.rs)。应用和安装包均不附带这些词典的完整数据。原有 `dict.sqlite` 不会被下载操作替换。
+词典页只下载内置清单中指定版本的 HTTPS 文件。数据在临时目录中按字节数和 SHA-256 验证，SQLite 索引检查通过后才加入用户数据目录下的 `dictionaries`。应用和安装包均不附带这些词典的完整数据。原有 `dict.sqlite` 不会被下载操作替换。
+
+两版 WordNet 优先使用 [light-dict-data 2026.12.31](https://github.com/yankoqiu/light-dict-data/releases/tag/2026.12.31) 的 SQLite 压缩包。应用内置[该版本的清单](releases.json)，分别核对 ZIP 和 SQLite 的大小、SHA-256，并检查词头数。只允许 GitHub Releases 下载链接通过 HTTPS 跳转一次到 `release-assets.githubusercontent.com` 或 `objects.githubusercontent.com`。压缩包附带 `LICENSE.txt`，安装后的数据库也保留原许可和转换说明。
+
+如果压缩包无法下载或未通过验证，轻词会丢弃临时文件，自动改用 [catalog.rs](../src/catalog.rs) 中锁定的上游数据重建索引。用户取消时不会重试。其余五部词典直接使用清单中的上游文件。所有上游直连均禁止重定向。
 
 - ECDICT 英汉词典同时使用下面列出的两份 ipa-dict 文件。
+- [Open English Wordnet 2026](https://en-word.net/downloads) 使用项目官网的[标准版 WNDB 压缩包](https://en-word.net/downloads/english-wordnet-2026.zip)，SHA-256 为 `8A53511788BC8C93192BB4ABB27A9A0BC257CEBE09BFECE2A1F6B364D350FB20`。Copyright 2026 by the Open English Wordnet team，使用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。项目在 Princeton WordNet 基础上持续修订。轻词合并相同词头的英文解释与例句，转换成本机 SQLite 索引，保留原许可声明。
+- [WordNet 3.1](https://wordnet.princeton.edu/) 发布包使用[官方原包](https://wordnetcode.princeton.edu/wn3.1.dict.tar.gz)。备用下载使用 [wordnet-db 固定版本](https://github.com/moos/wordnet-db/tree/9e5cbc56523450c50d6655c8ba47bcb9fabf7935/dict) 的四个数据文件。按[数据格式](https://wordnet.princeton.edu/documentation/wndb5wn)提取名词、动词、形容词和副词，合并同一词头的英文释义和例句。WordNet 3.1 Copyright 2011 by Princeton University. All rights reserved. 本机索引的 `license` 表保留数据文件的[许可声明](https://wordnet.princeton.edu/license-and-commercial-use)。
 - [Matt Reagan 的 WebstersEnglishDictionary](https://github.com/matthewreagan/WebstersEnglishDictionary/tree/6fb9c92420c3a323e74ffb9d577409f4431cc42a) 提供韦氏英英词典的历史版本。选用 `dictionary_compact.json`，将词头与释义转换为本地索引。上游标注样例输出为 GPL 2.0，原文来自 Project Gutenberg。词义和用法可能陈旧。
 - [GitHub Vocabulary](https://github.com/tema4p/english-vocabulary/tree/ec22fb574cedddc9d8908c1f55a33da40c288670) 提供英语短语动词、英语习语及核心英语词汇的 ZH 文件。原项目为 [tema4p/english-vocabulary](https://github.com/tema4p/english-vocabulary)，内容使用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)。仅供非商业使用。修改为拆分词头和中文释义、生成本地 SQLite 索引和反查索引。详见[上游署名说明](https://github.com/tema4p/english-vocabulary/blob/ec22fb574cedddc9d8908c1f55a33da40c288670/ATTRIBUTION.md)。
+
+## 来源核对与使用建议
+
+2026-12-31 核对了清单中固定版本的数据。文件校验能确认下载内容与指定版本一致，无法保证释义正确。以下例子来自本地文件抽查，不代表整库错误率。
+
+| 词库 | 核对结果 | 适合用途 |
+| --- | --- | --- |
+| Open English Wordnet 2026 | 由 Open English Wordnet 社区维护，使用官方标准版数据。收录了 `rizz` 等新词，未包含 Plus 版的专名扩展 | 日常英文释义和例句，优先于旧版 |
+| WordNet 3.1 | 将镜像中的 `data.noun`、`data.verb`、`data.adj`、`data.adv` 逐一与[普林斯顿大学原包](https://wordnetcode.princeton.edu/wn3.1.dict.tar.gz)对比，四份文件的 SHA-256 均一致 | 核对英文义项和例句。2011 年版对新词和新义覆盖有限 |
+| ECDICT | [上游说明](https://github.com/skywind3000/ECDICT/blob/39cfb9672c0906b63569e0453c2e6abfb9ab182a/README.md)列出了多种来源。基础版 CSV 第 212942 行把 `download` 误写为「卸载, 下栽」，应为「下载」 | 快速查中文和词形，技术词需复核 |
+| GitHub Vocabulary 三份词表 | 短语动词、习语、核心词汇来自同一个项目。核心词汇文件虽有 Oxford 字样，未见牛津出版社对中文释义的授权或编审说明。5,312 行中按英文词头去首尾空白并忽略大小写后有 4,949 个不同词头。部分重复源自多义，另有 9 行完全重复 | 背词和搭配补充。部分习语用斜杠合写多个变体，按单一变体查找可能漏掉 |
+| 历史版韦氏 | [转录项目](https://github.com/matthewreagan/WebstersEnglishDictionary)提示存在错漏。例如 `computer` 只收录了做计算的人这一旧义 | 阅读较早的英文文本，不宜用来判断当代用法 |
+
+新建 ECDICT 索引时，轻词会在词头与原文匹配时修正 `download`、`upload` 和 `laptop` 的中文释义，中文反查索引也采用修正后的文本。原始文件及已有 SQLite 词库保持不变，旧版词库需重新导入才会应用勘误。
+
+## 服务图标
+
+翻译服务图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 的 `@lobehub/icons-static-svg@1.107.0`，Copyright (c) 2023 LobeHub，[MIT 许可](../assets/providers/LICENSE.txt)。统一 SVG 画布尺寸，并为单色图标指定前景色。品牌标识仅用于辨认服务商。
 
 ## 可选本机数据
 
@@ -29,6 +53,20 @@ ECDICT 仓库附 [MIT 许可](https://github.com/skywind3000/ECDICT/blob/39cfb96
 下载数据及转换结果只供本机验证。打包脚本不分发这些文件。若另行分发，需逐项核查上游权利与许可、保留适用的署名及许可文本并处理对应的源数据和修改说明。当前未完成再分发审核。
 
 ## 自行导入
+
+### 分别导入自备的剑桥、牛津和韦氏词库
+
+下面的命令用于你有权在轻词中使用的 UTF-8 CSV 文件。首行需要有 `word,translation` 两列，分别存放英文词头和中文或英文释义，可选 `pos,exchange` 列。释义中有英文逗号时用双引号包裹。请按实际来源选择命令，退出轻词后在项目目录运行。
+
+```sh
+cargo run --locked --no-default-features --bin import -- --source cambridge cambridge.csv
+cargo run --locked --no-default-features --bin import -- --source oxford oxford.csv
+cargo run --locked --no-default-features --bin import -- --source merriam-webster merriam-webster.csv
+```
+
+来源名称由导入者指定。工具不核验出版社身份，不获取付费数据，不读取专有或加密格式。三部自备词库各有独立索引，保留原来的 `dict.sqlite` 和历史版韦氏。导入成功后重启轻词，在「我的词典」中可分别浏览、停用或移除。再次导入同一来源前需先移除旧索引，原 CSV 不受影响。
+
+### 导入或替换基础词典
 
 ```sh
 cargo run --release --locked --bin import -- ecdict.csv

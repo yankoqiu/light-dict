@@ -1,6 +1,43 @@
 use light_dict::{providers::*, settings::*, stream::Sse, translator::*};
 use serde_json::json;
 #[test]
+fn cloud_presets_target_the_provider_for_chat_and_models() {
+    for (preset, base) in [
+        (chat::CHATGPT, "https://api.openai.com/v1"),
+        (chat::CLAUDE, "https://api.anthropic.com/v1"),
+        (
+            chat::GEMINI,
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+        ),
+        (
+            chat::QWEN,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        ),
+    ] {
+        let mut profile = Profile::preset(Kind::Chat);
+        profile.base_url = preset.1.into();
+        profile.model = "chosen-model".into();
+        assert_eq!(profile.chat_preset(), preset);
+        let request = build(
+            &profile,
+            &Request::translation("hello".into(), Direction::EnZh),
+            "test-key",
+        )
+        .unwrap();
+        assert_eq!(request.url().as_str(), format!("{base}/chat/completions"));
+        assert_eq!(request.headers()["authorization"], "Bearer test-key");
+        profile.base_url = format!("{}/", request.url());
+        assert_eq!(profile.chat_preset(), preset);
+        assert_eq!(
+            profile.models_endpoint().unwrap().as_str(),
+            format!("{base}/models")
+        );
+        profile.base_url = format!("{base}/other");
+        assert_eq!(profile.chat_preset(), chat::CUSTOM);
+    }
+}
+
+#[test]
 fn chunk_boundaries_and_terminal() {
     let msg = ": heartbeat\r\n\r\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hidden\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"测试\"}}]}\n\ndata: [DONE]\n\n";
     for n in 1..=msg.len() {

@@ -2,51 +2,111 @@ use super::*;
 use light_dict::settings::loopback;
 
 #[derive(Clone, Copy)]
-struct Provider(Kind, &'static str, &'static str, u32);
-const PROVIDERS: [Provider; 9] = [
-    Provider(Kind::Google, "Google 翻译", "G", 0x2564c0),
-    Provider(Kind::DeepL, "DeepL", "D", 0x163b6b),
-    Provider(Kind::Azure, "Azure 翻译", "A", 0x0271bb),
-    Provider(Kind::Baidu, "百度翻译", "译", 0x3553c7),
-    Provider(Kind::Chat, "DeepSeek", "D", 0x4657d1),
-    Provider(Kind::Chat, "Magpie", "M", 0xb04e23),
-    Provider(Kind::Chat, "Ollama", "O", 0x364453),
-    Provider(Kind::Chat, "LM Studio", "L", 0x6f46bc),
-    Provider(Kind::Chat, "自定义服务", "+", 0x13745b),
-];
+struct Provider {
+    kind: Kind,
+    name: &'static str,
+    url: &'static str,
+    logo: Option<&'static Arc<Image>>,
+    console: Option<&'static str>,
+}
 
-fn provider_index(p: &Profile) -> usize {
-    if p.kind == Kind::Chat {
-        4 + CHAT_PRESETS
-            .iter()
-            .position(|(_, url)| *url == p.base_url.trim_end_matches('/'))
-            .unwrap_or(4)
-    } else {
-        PROVIDERS
-            .iter()
-            .position(|provider| provider.0 == p.kind)
-            .unwrap_or(0)
+macro_rules! logo {
+    ($name:literal) => {{
+        static IMAGE: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                include_bytes!(concat!("../../../assets/providers/", $name, ".svg")).to_vec(),
+            ))
+        });
+        Some(&*IMAGE)
+    }};
+}
+
+impl Provider {
+    fn new(kind: Kind, preset: chat::Preset) -> Self {
+        let (name, logo, console) = match kind {
+            Kind::Google => (
+                "Google 翻译",
+                logo!("google"),
+                Some("https://console.cloud.google.com/apis/credentials"),
+            ),
+            Kind::DeepL => (
+                "DeepL",
+                logo!("deepl"),
+                Some("https://www.deepl.com/your-account/usage"),
+            ),
+            Kind::Azure => (
+                "Azure 翻译",
+                logo!("azure"),
+                Some("https://portal.azure.com/"),
+            ),
+            Kind::Baidu => (
+                "百度翻译",
+                logo!("baidu"),
+                Some("https://fanyi-api.baidu.com/"),
+            ),
+            Kind::Chat => {
+                let (logo, console) = match preset {
+                    chat::DEEPSEEK => (logo!("deepseek"), Some("https://platform.deepseek.com/")),
+                    chat::CHATGPT => (
+                        logo!("openai"),
+                        Some("https://platform.openai.com/api-keys"),
+                    ),
+                    chat::CLAUDE => (
+                        logo!("claude"),
+                        Some("https://platform.claude.com/settings/keys"),
+                    ),
+                    chat::GEMINI => (logo!("gemini"), Some("https://aistudio.google.com/apikey")),
+                    chat::QWEN => (logo!("qwen"), Some("https://bailian.console.aliyun.com/")),
+                    chat::MAGPIE => (logo!("magpie"), None),
+                    chat::OLLAMA => (logo!("ollama"), None),
+                    chat::LM_STUDIO => (logo!("lmstudio"), None),
+                    _ => (None, None),
+                };
+                (preset.0, logo, console)
+            }
+        };
+        Self {
+            kind,
+            name,
+            url: if kind == Kind::Chat {
+                preset.1
+            } else {
+                kind.url()
+            },
+            logo,
+            console,
+        }
+    }
+    fn saved(p: &Profile) -> Self {
+        Self::new(p.kind, p.chat_preset())
+    }
+    fn badge(self, cx: &App) -> Div {
+        let c = palette(cx);
+        let frame = row()
+            .justify_center()
+            .flex_shrink_0()
+            .size(px(32.))
+            .rounded(px(9.));
+        if let Some(logo) = self.logo {
+            frame
+                .bg(rgb(0xffffff))
+                .child(img(logo.clone()).size(px(24.)))
+        } else {
+            frame
+                .bg(rgb(c.tint))
+                .child(icon(Glyph::Globe, 20., c.accent))
+        }
     }
 }
-fn badge(provider: Provider) -> Div {
-    row()
-        .justify_center()
-        .flex_shrink_0()
-        .size(px(30.))
-        .rounded(px(9.))
-        .bg(rgb(provider.3))
-        .text_color(rgb(0xffffff))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(provider.2)
-}
-fn provider_tile(index: usize, cx: &Context<Panel>) -> Stateful<Div> {
+
+fn provider_tile(provider: Provider, cx: &Context<Panel>) -> Stateful<Div> {
     let c = palette(cx);
-    let provider = PROVIDERS[index];
     row()
-        .id(("provider", index))
+        .id(provider.name)
         .min_w(px(142.))
         .flex_1()
-        .h(px(56.))
+        .h(px(48.))
         .gap_2p5()
         .px_3()
         .cursor_pointer()
@@ -54,23 +114,23 @@ fn provider_tile(index: usize, cx: &Context<Panel>) -> Stateful<Div> {
         .border_color(rgb(c.line))
         .rounded(px(12.))
         .hover(move |v| v.border_color(rgb(c.accent)).bg(rgb(c.wash)))
-        .child(badge(provider))
+        .child(provider.badge(cx))
         .child(
             div()
                 .flex_1()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(provider.1),
+                .child(provider.name),
         )
         .child(icon(Glyph::Right, 14., c.muted))
-        .on_click(cx.listener(move |p, _, w, cx| p.add_provider(index, w, cx)))
+        .on_click(cx.listener(move |p, _, w, cx| p.add_provider(provider, w, cx)))
 }
-fn presets(ids: &[usize], cx: &Context<Panel>) -> Div {
-    column().gap_2().children(ids.chunks(2).map(|pair| {
+fn presets(providers: &[Provider], cx: &Context<Panel>) -> Div {
+    column().gap_2().children(providers.chunks(2).map(|pair| {
         row()
             .flex_wrap()
             .gap_2()
-            .children(pair.iter().map(|&i| provider_tile(i, cx)))
+            .children(pair.iter().map(|&provider| provider_tile(provider, cx)))
     }))
 }
 impl Editor {
@@ -84,8 +144,13 @@ impl Editor {
             .iter()
             .any(|f| f.read(cx).is_composing())
     }
-    pub(in crate::ui) fn form_title(&self) -> &'static str {
-        PROVIDERS[provider_index(&self.profile)].1
+    pub(in crate::ui) fn form_title(&self, cx: &App) -> Div {
+        let provider = Provider::saved(&self.draft(cx));
+        row().child(provider.badge(cx)).child(provider.name)
+    }
+    pub(in crate::ui) fn tested(&mut self, result: Result<()>, usage: String) {
+        self.test_result = Some(result);
+        self.usage = usage;
     }
     pub(in crate::ui) fn providers(&self, s: &Settings, cx: &Context<Panel>) -> Div {
         let c = palette(cx);
@@ -94,7 +159,7 @@ impl Editor {
             let mut saved = well(cx);
             for (i, p) in s.profiles.iter().enumerate() {
                 let profile = p.clone();
-                let provider = PROVIDERS[provider_index(p)];
+                let provider = Provider::saved(p);
                 let trans = s.translation_profile.as_ref() == Some(&p.id);
                 let learn = s.learning_profile.as_ref() == Some(&p.id);
                 let usage = match (trans, learn) {
@@ -115,13 +180,13 @@ impl Editor {
                         .hover(move |v| v.bg(rgb(c.soft)))
                         .cursor_pointer()
                         .gap_3()
-                        .child(badge(provider))
+                        .child(provider.badge(cx))
                         .child(
                             column()
                                 .flex_1()
                                 .min_w_0()
                                 .gap_0()
-                                .child(heading(provider.1))
+                                .child(heading(provider.name))
                                 .when(!p.model.is_empty(), |v| {
                                     v.child(
                                         small(cx, p.model.clone())
@@ -145,27 +210,33 @@ impl Editor {
             out = out.child(heading("已保存")).child(saved.mb_2());
         }
         out.child(
-            column()
-                .gap_1()
-                .child(heading(if s.profiles.is_empty() {
-                    "选择翻译服务"
-                } else {
-                    "添加翻译服务"
-                }))
-                .child(small(
-                    cx,
-                    "本地查词无需配置。翻译句子时才会使用你启用的服务。",
-                )),
+            row()
+                .flex_wrap()
+                .justify_between()
+                .child(heading("整句翻译"))
+                .child(small(cx, "本地查词无需配置")),
         )
-        .child(presets(&[0, 1, 2, 3], cx))
+        .child(presets(
+            &[Kind::Google, Kind::DeepL, Kind::Azure, Kind::Baidu]
+                .map(|kind| Provider::new(kind, chat::CUSTOM)),
+            cx,
+        ))
         .child(
-            column()
-                .mt_2()
-                .gap_1()
+            row()
+                .flex_wrap()
+                .justify_between()
+                .mt_1()
                 .child(heading("AI 翻译与讲解"))
-                .child(small(cx, "支持云端接口和本机模型，可单独开启学习讲解。")),
+                .child(small(cx, "可单独启用 AI 讲解")),
         )
-        .child(presets(&[4, 6, 7, 5], cx))
+        .child(presets(
+            &CHAT_PRESETS
+                .into_iter()
+                .filter(|&p| p != chat::CUSTOM)
+                .map(|p| Provider::new(Kind::Chat, p))
+                .collect::<Vec<_>>(),
+            cx,
+        ))
         .child(
             row()
                 .justify_between()
@@ -174,14 +245,14 @@ impl Editor {
                     Glyph::Globe,
                     "自定义兼容接口",
                     cx,
-                    |p, w, cx| p.add_provider(8, w, cx),
+                    |p, w, cx| p.add_provider(Provider::new(Kind::Chat, chat::CUSTOM), w, cx),
                 ))
                 .child(small(cx, "OpenAI Chat Completions")),
         )
     }
     pub(super) fn first_field(&self) -> Field {
         match self.profile.kind {
-            Kind::Chat if provider_index(&self.profile) == 8 => self.url.clone(),
+            Kind::Chat if self.profile.chat_preset() == chat::CUSTOM => self.url.clone(),
             Kind::Chat if self.profile.endpoint().is_ok_and(|url| loopback(&url)) => {
                 self.extra.clone()
             }
@@ -303,16 +374,7 @@ impl Editor {
             .endpoint()
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned));
-        let console = match kind {
-            Kind::Azure => Some("https://portal.azure.com/"),
-            Kind::Baidu => Some("https://fanyi-api.baidu.com/"),
-            Kind::Google => Some("https://console.cloud.google.com/apis/credentials"),
-            Kind::DeepL => Some("https://www.deepl.com/your-account/usage"),
-            Kind::Chat if draft.base_url == CHAT_PRESETS[0].1 => {
-                Some("https://platform.deepseek.com/")
-            }
-            _ => None,
-        };
+        let console = Provider::saved(&draft).console;
         let mut body = column().gap_3().child(
             row()
                 .justify_between()
@@ -333,6 +395,7 @@ impl Editor {
                         if value(&editor.url, cx) != url {
                             editor.url.update(cx, |v, cx| v.set_value(url, w, cx));
                             editor.key.update(cx, |v, cx| v.set_value("", w, cx));
+                            p.reset_test();
                         }
                     })
                 }),
@@ -343,7 +406,9 @@ impl Editor {
         } else if kind == Kind::Baidu {
             body = body.child(self.field_view("APP ID", &self.extra, 2, cx))
         }
-        let key_label = if local {
+        let key_label = if kind == Kind::Chat && draft.chat_preset() == chat::CHATGPT {
+            "OpenAI API 密钥（API Key）"
+        } else if local {
             "服务密钥（可选）"
         } else if kind == Kind::Baidu {
             "密钥（Secret Key）"
@@ -420,6 +485,7 @@ impl Editor {
                         self.profile.stream,
                         cx,
                         |p, _| {
+                            p.reset_test();
                             let e = p.editing();
                             e.profile.stream = !e.profile.stream;
                         },
@@ -431,7 +497,12 @@ impl Editor {
                         .flex_wrap()
                         .children([(true, "按月"), (false, "累计")].map(|(monthly, label)| {
                             button(label, label, self.monthly == monthly, cx, move |p, _, _| {
-                                p.editing().monthly = monthly
+                                p.reset_test();
+                                let e = p.editing();
+                                e.monthly = monthly;
+                                if !e.usage.is_empty() {
+                                    e.usage = Self::usage_text(&e.profile.id, monthly);
+                                }
                             })
                         }))
                         .child(div().flex_1())
@@ -439,6 +510,7 @@ impl Editor {
                             [(Unit::Requests, "请求次数"), (Unit::Characters, "字符数")].map(
                                 |(unit, label)| {
                                     button(label, label, self.unit == unit, cx, move |p, _, _| {
+                                        p.reset_test();
                                         p.editing().unit = unit
                                     })
                                 },
@@ -457,43 +529,41 @@ impl Editor {
                 });
             body = body.child(appear(advanced, "more-settings", s.motion));
         }
-        if self.profile.credential_ref.is_some()
-            || s.profiles.iter().any(|p| p.id == self.profile.id)
-        {
-            body = body.child(
-                row()
-                    .flex_wrap()
-                    .child(button(
-                        "test",
-                        "测试已保存配置",
-                        false,
-                        cx,
-                        |p, _, _| {
-                            if p.services.preview {
-                                return;
-                            }
-                            let id = p.editing().profile.id.clone();
-                            if let Some(profile) = p.config.profiles.iter().find(|s| s.id == id) {
-                                p.start(
-                                    profile.clone(),
-                                    Request::translation("Hello.".into(), Direction::EnZh),
-                                );
-                            }
-                        },
-                    ))
-                    .child(small(cx, "发送 Hello.，可能计费")),
-            )
-        }
         body
     }
-    pub(in crate::ui) fn form_actions(&self, s: &Settings, cx: &Context<Panel>) -> Div {
+    pub(in crate::ui) fn form_actions(
+        &self,
+        s: &Settings,
+        testing: bool,
+        cx: &Context<Panel>,
+    ) -> Div {
         let c = palette(cx);
         let saved = s.profiles.iter().any(|p| p.id == self.profile.id);
-        row()
-            .border_t_1()
-            .border_color(rgb(c.line))
-            .h(px(62.))
-            .flex_shrink_0()
+        let (message, color) = match self.test_result {
+            _ if testing => ("正在请求译文…", c.accent),
+            Some(Ok(())) => ("测试成功，已收到译文", c.accent),
+            Some(Err(e)) => (e, c.danger),
+            None => ("发送 Hello.，计入用量，可能计费", c.muted),
+        };
+        let test = row()
+            .child(
+                button(
+                    "test",
+                    if testing {
+                        "停止测试"
+                    } else {
+                        "测试连接"
+                    },
+                    false,
+                    cx,
+                    Panel::test_service,
+                )
+                .flex_shrink_0()
+                .bg(rgb(c.tint))
+                .text_color(rgb(c.accent)),
+            )
+            .child(small(cx, message).text_color(rgb(color)).min_w_0().flex_1());
+        let actions = row()
             .when(saved, |v| {
                 v.child(tool(
                     "delete-service",
@@ -512,15 +582,69 @@ impl Editor {
             })
             .child(div().flex_1())
             .child(button("cancel-service", "取消", false, cx, Panel::go_up))
-            .child(button("save-service", "保存", true, cx, Panel::save_service).px_5())
+            .child(button("save-service", "保存", true, cx, Panel::save_service).px_5());
+        column()
+            .border_t_1()
+            .border_color(rgb(c.line))
+            .gap_2()
+            .py_3()
+            .flex_shrink_0()
+            .child(test)
+            .child(actions)
     }
 }
 impl Panel {
-    fn add_provider(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let mut profile = Profile::preset(PROVIDERS[index].0);
-        if profile.kind == Kind::Chat {
-            profile.base_url = CHAT_PRESETS[index - 4].1.into();
+    pub(super) fn reset_test(&mut self) {
+        if self.busy {
+            self.stop_request();
         }
+        self.editing().test_result = None;
+    }
+
+    fn test_service(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let testing = self.busy;
+        self.reset_test();
+        if testing || !self.validate_service(w, cx) || self.services.preview {
+            return;
+        }
+        self.close_models(cx);
+        self.notice.clear();
+        let e = self.editing();
+        let profile = e.draft(cx);
+        let monthly = e.monthly;
+        let key = value(&e.key, cx);
+        let runtime = match self.services.runtime() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.editing().test_result = Some(Err(error));
+                return;
+            }
+        };
+        let (id, cancel) = self.jobs.begin();
+        self.busy = true;
+        let tx = self.updates.clone();
+        runtime.spawn(async move {
+            let result = match light_dict::data_dir() {
+                Ok(dir) => {
+                    light_dict::http::test_service(
+                        &profile,
+                        &key,
+                        &Vault,
+                        &Ledger::new(&dir),
+                        cancel,
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            };
+            let usage = Editor::usage_text(&profile.id, monthly);
+            let _ = tx.send(Update::Tested(id, result, usage)).await;
+        });
+    }
+
+    fn add_provider(&mut self, provider: Provider, w: &mut Window, cx: &mut Context<Self>) {
+        let mut profile = Profile::preset(provider.kind);
+        profile.base_url = provider.url.into();
         self.select_profile(profile, w, cx);
     }
     pub(super) fn next_field(&mut self, field: &Field, w: &mut Window, cx: &mut Context<Self>) {
@@ -552,13 +676,13 @@ impl Panel {
         ed.url.update(cx, |v, cx| v.set_value("://", w, cx));
         assert_eq!(ed.issues(cx).len(), 1);
         ed.url
-            .update(cx, |v, cx| v.set_value(CHAT_PRESETS[2].1, w, cx));
+            .update(cx, |v, cx| v.set_value(chat::OLLAMA.1, w, cx));
         ed.key.update(cx, |v, cx| v.set_value("", w, cx));
         assert!(ed.issues(cx).is_empty());
         ed.max.update(cx, |v, cx| v.set_value("0", w, cx));
         assert_eq!(ed.issues(cx).len(), 1);
         ed.url
-            .update(cx, |v, cx| v.set_value(CHAT_PRESETS[0].1, w, cx));
+            .update(cx, |v, cx| v.set_value(chat::DEEPSEEK.1, w, cx));
         ed.max.update(cx, |v, cx| v.set_value("", w, cx));
         ed.extra.update(cx, |v, cx| v.set_value("", w, cx));
         ed.key.update(cx, |v, cx| v.set_value("test-only", w, cx));
@@ -577,7 +701,15 @@ impl Panel {
         }
         self.open_services(cx);
         if matches!(page, 9 | 10) {
-            self.add_provider(if page == 9 { 4 } else { 3 }, w, cx);
+            self.add_provider(
+                if page == 9 {
+                    Provider::new(Kind::Chat, chat::DEEPSEEK)
+                } else {
+                    Provider::new(Kind::Baidu, chat::CUSTOM)
+                },
+                w,
+                cx,
+            );
             if page == 9 {
                 assert_eq!(self.editing().issues(cx).len(), 2);
             }

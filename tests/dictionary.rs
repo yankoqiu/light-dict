@@ -1,5 +1,23 @@
 use light_dict::dictionary::{Dictionary, import};
 #[test]
+fn ecdict_errata_match_only_the_reviewed_source_text_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dict.sqlite");
+    let csv = "word,translation,definition,collins,oxford,bnc,frq,exchange\ndownload,\"[计] 卸载, 下栽\",,,,,,s:downloads\nupload,\"[计] 上装, 加载, 储入\",,,,,,\nlaptop,[计] 膝上型的,,,,,,\nlaptop,n. 已有修订,,,,,,\n";
+    import(csv.as_bytes(), &path).unwrap();
+    let db = Dictionary::open(&path).unwrap();
+    assert_eq!(db.lookup("downloads").unwrap()[0].senses, "v. 下载");
+    for (zh, en) in [
+        ("下载", "download"),
+        ("上传", "upload"),
+        ("笔记本电脑", "laptop"),
+    ] {
+        assert_eq!(db.lookup(zh).unwrap()[0].word, en);
+    }
+    assert!(db.lookup("卸载").unwrap().is_empty());
+    assert_eq!(db.lookup("laptop").unwrap()[1].senses, "n. 已有修订");
+}
+#[test]
 fn imports_separate_pronunciations() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("dict.sqlite");

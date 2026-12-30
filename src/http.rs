@@ -45,16 +45,17 @@ pub async fn list_models(
         return Err("已取消");
     }
     let url = p.models_endpoint()?;
-    let key = if typed_key.trim().is_empty() {
-        load_key(secrets, p)?
-    } else {
-        typed_key.trim().to_owned()
-    };
+    let key = draft_key(p, typed_key, secrets)?;
     if key.is_empty() && !loopback(&url) {
         return Err("请先填写服务密钥");
     }
     let mut req = client()?.get(url).timeout(Duration::from_secs(12));
-    if !key.is_empty() {
+    if p.chat_preset() == chat::CLAUDE {
+        // Claude's model list uses the native API even for compatible chat.
+        req = req
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01");
+    } else if !key.is_empty() {
         req = req.bearer_auth(key);
     }
     let fetch = async {
@@ -105,14 +106,52 @@ pub async fn execute(
     r: &Request,
     secrets: &impl Secrets,
     ledger: &Ledger,
-    mut cancel: watch::Receiver<bool>,
+    cancel: watch::Receiver<bool>,
     delta: impl Fn(String),
 ) -> Result<String> {
     if *cancel.borrow() {
         return Err("已取消");
     }
     let key = load_key(secrets, p)?;
-    let req = providers::build(p, r, &key)?;
+    send(p, r, &key, ledger, cancel, delta).await
+}
+
+fn draft_key(p: &Profile, typed: &str, secrets: &impl Secrets) -> Result<String> {
+    if typed.trim().is_empty() {
+        load_key(secrets, p)
+    } else {
+        Ok(typed.trim().to_owned())
+    }
+}
+
+/// Exercise the configured translation protocol without altering credentials
+/// or sending any part of the user's current query.
+pub async fn test_service(
+    p: &Profile,
+    typed_key: &str,
+    secrets: &impl Secrets,
+    ledger: &Ledger,
+    cancel: watch::Receiver<bool>,
+) -> Result<()> {
+    if *cancel.borrow() {
+        return Err("已取消");
+    }
+    let key = draft_key(p, typed_key, secrets)?;
+    let request = Request::translation("Hello.".into(), Direction::EnZh);
+    send(p, &request, &key, ledger, cancel, |_| {})
+        .await
+        .map(|_| ())
+}
+
+async fn send(
+    p: &Profile,
+    r: &Request,
+    key: &str,
+    ledger: &Ledger,
+    mut cancel: watch::Receiver<bool>,
+    delta: impl Fn(String),
+) -> Result<String> {
+    let req = providers::build(p, r, key)?;
     let streaming = p.kind == Kind::Chat && p.stream && r.action == Action::Translate;
     let count =
         r.text.chars().count() + r.focus_word.as_deref().unwrap_or_default().chars().count();
