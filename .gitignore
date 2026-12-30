@@ -1,0 +1,7 @@
+/target
+/*.log
+*.sqlite*
+*.db
+*.msix
+*.pfx
+.DS_Store
