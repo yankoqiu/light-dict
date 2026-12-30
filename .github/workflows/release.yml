@@ -1,0 +1,68 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches Cargo.toml
+        shell: bash
+        run: |
+          version=$(cargo pkgid | sed 's/.*[#@]//')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: cargo test --locked --all-targets
+      - name: Build for Windows
+        if: runner.os == 'Windows'
+        env:
+          # Link the C runtime statically so a clean PC needs no VC++ redistributable.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --locked --release --bin light-dict
+      - name: Create the Windows installer
+        if: runner.os == 'Windows'
+        run: iscc "/DAppVersion=$env:VERSION" packaging\windows\installer.iss
+      - name: Build and package for macOS
+        if: runner.os == 'macOS'
+        run: sh packaging/macos/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ runner.os }}
+          path: |
+            target/LightDict-*.exe
+            target/LightDict-*.dmg
+          if-no-files-found: error
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      # A draft stays private until someone has tried the installers and publishes it.
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTES: |
+            **Windows 10/11（x64）**　下载 `windows-x64-setup.exe` 并运行。提示「Windows 已保护你的电脑」时，点「更多信息」，再点「仍要运行」。
+
+            **macOS 14 及以上（Apple 芯片）**　下载 `macos-arm64.dmg`，把 LightDict 拖进「应用程序」。首次打开被拦截时，到「系统设置 → 隐私与安全性」点「仍要打开」。
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "轻词 LightDict $GITHUB_REF_NAME" --notes "$NOTES" --generate-notes

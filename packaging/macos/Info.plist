@@ -12,5 +12,6 @@
  <key>LSMinimumSystemVersion</key><string>14.0</string>
  <key>LSUIElement</key><true/>
  <key>NSHighResolutionCapable</key><true/>
+ <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Yanko Qiu</string>
  <key>NSScreenCaptureUsageDescription</key><string>只在点词或主动框选时读取指定区域，在本机识别文字。</string>
 </dict></plist>

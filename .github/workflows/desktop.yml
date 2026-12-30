@@ -20,5 +20,7 @@ jobs:
       - run: cargo build --locked --release
       - if: runner.os == 'Windows'
         run: ./packaging/windows/package.ps1
+      - if: runner.os == 'Windows'
+        run: iscc "/DAppVersion=0.0.0" packaging\windows\installer.iss
       - if: runner.os == 'macOS'
         run: sh packaging/macos/package.sh

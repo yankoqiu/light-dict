@@ -14,6 +14,15 @@
 | 11 性能 | 见[测量记录](benchmark.md) | 完整待机、热键和 OCR 端到端延迟、GPU 占用、100 轮回收 |
 | 12 打包 | Windows SDK MakeAppx 可生成未签名开发包 | 签名、干净系统安装升级卸载、权限变化、重启和退出 |
 
+## 发布
+
+1. 修改 `Cargo.toml` 的 `version`，运行 `cargo check` 同步 `Cargo.lock`，然后提交。
+2. 打相同版本的 tag 并推送，例如 `git tag v0.3.0`，再运行 `git push origin v0.3.0`。
+3. GitHub Actions 按 `.github/workflows/release.yml` 核对 tag 与版本号，运行测试并打包。两端都成功后，`LightDict-0.3.0-windows-x64-setup.exe` 和 `LightDict-0.3.0-macos-arm64.dmg` 会出现在 GitHub Releases 的草稿里。
+4. 下载草稿中的安装包，按下面两节验证，再点发布。
+
+安装包没有代码签名。Windows 会显示 SmartScreen 提示。macOS 首次打开时，需在「系统设置 → 隐私与安全性」中放行，每次升级后还要重新授予辅助功能和屏幕录制权限。
+
 ## Windows
 
 1. 在仓库根目录按[开发文档](DEVELOPMENT.md)构建。直接运行 `target/release/light-dict.exe`，可独立搭配相同目录的 `dict.sqlite` 使用。仅需测试窗口时加 `--smoke-test`，不安装输入钩子，不触发外部请求。
@@ -24,4 +33,4 @@
 
 - 在 Apple 芯片 Mac 和 Xcode 环境下运行 `MACOSX_DEPLOYMENT_TARGET=14.0 cargo test --locked --all-targets` 和 `sh packaging/macos/package.sh`。AppKit 入口、Option 单击拦截、AX、ScreenCaptureKit、Vision、AVSpeechSynthesizer 和钥匙串均待实机验证。Vision 目前在应用后台线程执行，未实现计划的 XPC 隔离。
 - 分别测试未授权、授权、撤销及重新授权。检查 ⌃⇧S 能否读取普通选区及拒绝安全输入框。没有可用的事件拦截时点词手势不可用，验证手动输入、菜单栏和剪贴板快捷键。检查不同缩放和负原点下的点词、框选和多屏阅读顺序。
-- 打包脚本在指定 SIGN_IDENTITY 时执行签名和本地验证。正式分发还需 Developer ID、公证、装订票据及全新系统验证。未执行签名或公证。
+- 打包脚本在 `target` 生成 dmg。指定 SIGN_IDENTITY 时使用该证书签名，否则只做临时签名。正式分发还需 Developer ID、公证、装订票据及全新系统验证。未执行 Developer ID 签名或公证。
