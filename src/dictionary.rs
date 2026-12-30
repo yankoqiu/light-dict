@@ -1,5 +1,5 @@
 use crate::Result;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -28,6 +28,13 @@ pub struct Entry {
     pub uk: Option<String>,
     pub us: Option<String>,
     pub variants: String,
+    pub phrase: Option<Phrase>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Phrase {
+    pub text: String,
+    pub meaning: String,
 }
 
 pub struct Dictionary(Connection);
@@ -83,6 +90,39 @@ impl Dictionary {
         .collect::<rusqlite::Result<_>>()
         .map_err(|_| BAD)
     }
+    /// Resolve a real collocation in this dictionary using the headword index.
+    /// Keep these probes bounded even when a dictionary has millions of entries.
+    pub fn related_phrase(&self, word: &str) -> Result<Option<Phrase>> {
+        let key = normalize(word);
+        if key.len() < 2 || key.len() > 48 || !key.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Ok(None);
+        }
+        let mut stmt = self
+            .0
+            .prepare_cached(
+                "
+        WITH candidates(priority, phrase) AS (VALUES
+            (1,'good '||?1),(2,?1||' up'),(3,?1||' out'),(4,?1||' off'),
+            (5,?1||' on'),(6,?1||' in'),(7,?1||' down'),(8,?1||' over'),
+            (9,?1||' away'),(10,?1||' back'),(11,?1||' into'),(12,?1||' for'),
+            (13,'in the '||?1),(14,'take '||?1),(15,'make '||?1),(16,'have '||?1),
+            (17,?1||' time'),(18,?1||' club'),(19,?1||' day'),(20,?1||' morning'),
+            (21,?1||' night'),(22,?1||' world'),(23,?1||' language'),(24,?1||' of')
+        )
+        SELECT headword, senses FROM candidates CROSS JOIN entry
+        WHERE normalized=phrase AND length(senses) BETWEEN 1 AND 160
+        ORDER BY priority,entry.id LIMIT 1",
+            )
+            .map_err(|_| BAD)?;
+        stmt.query_row([key], |r| {
+            Ok(Phrase {
+                text: r.get(0)?,
+                meaning: r.get(1)?,
+            })
+        })
+        .optional()
+        .map_err(|_| BAD)
+    }
     pub fn lookup(&self, text: &str) -> Result<Vec<Entry>> {
         let key = normalize(text);
         if key.is_empty() || key.len() > 256 {
@@ -103,6 +143,7 @@ impl Dictionary {
             Ok(Entry {
                 original: text.to_owned(),
                 book: "",
+                phrase: None,
                 word: r.get(0)?,
                 relation: r.get(1)?,
                 pos: r.get(2)?,

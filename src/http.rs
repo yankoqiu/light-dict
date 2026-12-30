@@ -33,6 +33,73 @@ pub fn status(code: u16) -> &'static str {
         _ => "服务拒绝了请求，请核对配置",
     }
 }
+/// Only called by the explicit settings action. No chat text, translation
+/// quota, or persistent credentials are written by discovery.
+pub async fn list_models(
+    p: &Profile,
+    typed_key: &str,
+    secrets: &impl Secrets,
+    mut cancel: watch::Receiver<bool>,
+) -> Result<Vec<String>> {
+    if *cancel.borrow() {
+        return Err("已取消");
+    }
+    let url = p.models_endpoint()?;
+    let key = if typed_key.trim().is_empty() {
+        load_key(secrets, p)?
+    } else {
+        typed_key.trim().to_owned()
+    };
+    if key.is_empty() && !loopback(&url) {
+        return Err("请先填写服务密钥");
+    }
+    let mut req = client()?.get(url).timeout(Duration::from_secs(12));
+    if !key.is_empty() {
+        req = req.bearer_auth(key);
+    }
+    let fetch = async {
+        let mut response = req.send().await.map_err(network)?;
+        if !response.status().is_success() {
+            return Err(match response.status().as_u16() {
+                404 | 405 | 501 => "服务不支持获取模型，请手动填写",
+                code => status(code),
+            });
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(network)? {
+            if body.len() + chunk.len() > 2 * 1024 * 1024 {
+                return Err("模型列表过大，请手动填写");
+            }
+            body.extend_from_slice(&chunk);
+        }
+        model_ids(&body)
+    };
+    tokio::select! {
+        biased;
+        _ = cancel.changed() => Err("已取消"),
+        result = fetch => result,
+    }
+}
+
+fn model_ids(body: &[u8]) -> Result<Vec<String>> {
+    const INVALID: &str = "无法解析模型列表，请手动填写";
+    let response: serde_json::Value = serde_json::from_slice(body).map_err(|_| INVALID)?;
+    let items = response["data"].as_array().ok_or(INVALID)?;
+    let mut models: Vec<_> = items
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 512 && !s.contains(char::is_control))
+        .map(str::to_owned)
+        .collect();
+    models.sort_unstable();
+    models.dedup();
+    if models.is_empty() {
+        return Err("没有可用模型，请检查服务或手动填写");
+    }
+    Ok(models)
+}
+
 pub async fn execute(
     p: &Profile,
     r: &Request,

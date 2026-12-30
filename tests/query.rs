@@ -5,6 +5,7 @@ fn privacy_first_dispatch() {
     for src in [
         Source::Input,
         Source::Clipboard,
+        Source::Selection,
         Source::Region,
         Source::Pick,
     ] {
@@ -31,10 +32,12 @@ fn privacy_first_dispatch() {
         query(&db, "Read this sentence.", Source::Pick).unwrap(),
         Route::Manual
     ));
-    assert!(matches!(
-        query(&db, "Read this sentence.", Source::Input).unwrap(),
-        Route::Translate(Direction::EnZh)
-    ));
+    for source in [Source::Input, Source::Selection, Source::Clipboard] {
+        assert!(matches!(
+            query(&db, "Read this sentence.", source).unwrap(),
+            Route::Translate(Direction::EnZh)
+        ));
+    }
     assert!(matches!(
         query(&db, "请帮我翻译这句话。", Source::Region).unwrap(),
         Route::Translate(Direction::ZhEn)

@@ -96,6 +96,17 @@ impl Profile {
         }
         Ok(url)
     }
+    /// Resolve the list endpoint beside chat/completions, retaining any
+    /// version segment or reverse-proxy prefix in the configured base URL.
+    pub fn models_endpoint(&self) -> Result<Url> {
+        if self.kind != Kind::Chat {
+            return Err("此服务不支持选择模型");
+        }
+        self.endpoint()?
+            .join("../models")
+            .map_err(|_| "模型列表地址无效")
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.endpoint()?;
         if self.kind == Kind::Chat && self.model.trim().is_empty() {
@@ -122,6 +133,17 @@ pub fn loopback(url: &Url) -> bool {
                 .is_ok_and(|a| a.is_loopback())
     })
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+pub const OCEAN_BLUE: u32 = 0x1669df;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -130,9 +152,14 @@ pub struct Settings {
     pub learning_profile: Option<String>,
     pub default_accent: String,
     pub accent_display: AccentDisplay,
+    pub appearance: Appearance,
+    /// User-selected sRGB color, stored as 0xRRGGBB.
+    pub theme_color: u32,
     pub motion: bool,
     pub profiles: Vec<Profile>,
+    // Keep the original three slots readable by earlier versions.
     pub shortcuts: [String; 3],
+    pub selection_shortcut: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -147,13 +174,59 @@ impl Default for Settings {
             learning_profile: None,
             default_accent: "en-US".into(),
             accent_display: AccentDisplay::Both,
+            appearance: Appearance::System,
+            theme_color: OCEAN_BLUE,
             motion: true,
             profiles: vec![],
             shortcuts: ["Q", "A", "C"].map(|k| format!("{prefix}+{k}")),
+            selection_shortcut: if cfg!(target_os = "macos") {
+                "Ctrl+Shift+S"
+            } else {
+                "Alt+Shift+Q"
+            }
+            .into(),
         }
     }
 }
 impl Settings {
+    pub fn bindings(&self) -> [String; 4] {
+        let [search, region, clipboard] = self.shortcuts.clone();
+        [search, region, clipboard, self.selection_shortcut.clone()]
+    }
+
+    pub fn set_bindings(&mut self, [search, region, clipboard, selection]: [String; 4]) {
+        self.shortcuts = [search, region, clipboard];
+        self.selection_shortcut = selection;
+    }
+
+    // Migrate copy bindings and give the new action an unused shortcut.
+    // Don't reset a user's unrelated keys or write their file during startup.
+    fn repair_shortcuts(&mut self) {
+        use crate::hotkeys::{reserved_copy, validate};
+        let defaults = Self::default().bindings();
+        let mut keys = self.bindings();
+        for index in 0..keys.len() {
+            let occupied = |candidate: &str| {
+                keys.iter().enumerate().any(|(i, key)| {
+                    i != index && !reserved_copy(key) && validate(&[key, candidate]).is_err()
+                })
+            };
+            if reserved_copy(&keys[index]) || (index == 3 && occupied(&keys[index])) {
+                let candidates = [
+                    defaults[index].as_str(),
+                    "Alt+Shift+C",
+                    "Ctrl+Alt+Q",
+                    "Ctrl+Alt+S",
+                    "Ctrl+Alt+L",
+                ];
+                if let Some(free) = candidates.into_iter().find(|k| !occupied(k)) {
+                    keys[index] = free.into();
+                }
+            }
+        }
+        self.set_bindings(keys);
+    }
+
     pub fn accents(&self) -> &'static [Accent] {
         match self.accent_display {
             AccentDisplay::Uk => &[Accent::Uk],
@@ -189,10 +262,11 @@ impl Settings {
     pub fn load(dir: &Path) -> Result<Self> {
         match fs::read(dir.join("settings.json")) {
             Ok(b) => {
-                let s: Self = serde_json::from_slice(&b).map_err(|_| "配置格式错误")?;
+                let mut s: Self = serde_json::from_slice(&b).map_err(|_| "配置格式错误")?;
                 if s.version != 1 {
                     return Err("不支持此版本的配置");
                 }
+                s.repair_shortcuts();
                 Ok(s)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),

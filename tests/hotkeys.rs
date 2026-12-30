@@ -48,3 +48,20 @@ fn occupied_shortcuts_can_be_repaired_one_at_a_time() {
     assert!(check_bindings(before, after, None).is_err());
     assert!(check_bindings(after, [true; 3], Some(1)).is_ok());
 }
+
+#[test]
+fn copy_is_never_a_global_binding() {
+    let keys = ["Alt+Q", "Alt+A", "Alt+C"].map(String::from);
+    let ctrl = Chord {
+        ctrl: true,
+        ..Default::default()
+    };
+    for slot in 0..3 {
+        assert!(ctrl.record(&keys, slot, "c").is_err());
+    }
+    assert!(validate(&["Ctrl+C", "Alt+A", "Alt+C"]).is_err());
+    assert!(validate(&["Alt+Q", "Alt+A", "ctrl+c"]).is_err());
+    #[cfg(target_os = "macos")]
+    assert!(validate(&["Alt+Q", "Alt+A", "Cmd+C"]).is_err());
+    assert!(validate(&["Alt+Q", "Alt+A", "Ctrl+Shift+C"]).is_ok());
+}

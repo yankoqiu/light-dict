@@ -1,13 +1,19 @@
 use super::*;
+mod models;
 mod services;
 use crate::app::Recording;
-use gpui_component::input::Input;
+use gpui_component::{
+    Sizable as _,
+    color_picker::{ColorPicker, ColorPickerState},
+    input::Input,
+};
 use light_dict::{
     budget::{Limit, Unit, month},
     credentials::{Secrets, update_key},
     settings::{CHAT_PRESETS, DEEPL_PRO, Kind, Profile},
 };
 use light_dict::{hotkeys::Chord, speech::AccentDisplay};
+use models::ModelPicker;
 type Field = Entity<InputState>;
 fn field(
     value: &str,
@@ -27,7 +33,130 @@ fn value(input: &Field, cx: &App) -> String {
     input.read(cx).value().trim().to_owned()
 }
 
+fn segmented<T: Copy + Eq + 'static>(
+    id: &'static str,
+    choices: [(T, &'static str); 3],
+    selected: T,
+    motion: bool,
+    cx: &Context<Panel>,
+    on_select: fn(&mut Panel, T, &mut Window, &mut Context<Panel>),
+) -> Div {
+    let c = palette(cx);
+    const WIDTH: f32 = 66.;
+    let index = choices
+        .iter()
+        .position(|(a, _)| selected == *a)
+        .unwrap_or(2);
+    let left = px(3. + index as f32 * WIDTH);
+    let marker = div()
+        .absolute()
+        .top(px(3.))
+        .w(px(WIDTH))
+        .h(px(27.))
+        .rounded(px(6.))
+        .bg(rgb(c.raised))
+        .shadow_sm();
+    let marker = if motion {
+        marker
+            .with_spring(
+                id,
+                SpringAnimation::new(SpringConfig::new(680., 52., 1.))
+                    .to(left)
+                    .with_epsilon(0.2),
+                |v, x| v.left(x),
+            )
+            .into_any_element()
+    } else {
+        marker.left(left).into_any_element()
+    };
+    row()
+        .relative()
+        .gap_0()
+        .p(px(3.))
+        .rounded_lg()
+        .bg(rgb(c.soft))
+        .child(marker)
+        .children(choices.map(|(a, label)| {
+            row()
+                .justify_center()
+                .id(label)
+                .cursor_pointer()
+                .w(px(WIDTH))
+                .h(px(27.))
+                .text_size(px(12.))
+                .text_color(rgb(if selected == a { c.ink } else { c.muted }))
+                .hover(move |v| v.text_color(rgb(c.accent)))
+                .child(label)
+                .on_click(cx.listener(move |p, _, w, cx| on_select(p, a, w, cx)))
+        }))
+}
+
+const SWATCHES: [(u32, &str); 6] = [
+    (light_dict::settings::OCEAN_BLUE, "海蓝 · 默认"),
+    (0x079897, "青碧"),
+    (0x38a26d, "松绿"),
+    (0x8056df, "鸢尾紫"),
+    (0xdc527b, "玫瑰"),
+    (0xe68134, "琥珀"),
+];
+
+fn color_choices(picker: &Entity<ColorPickerState>, current: u32, cx: &Context<Panel>) -> Div {
+    let c = palette(cx);
+    row()
+        .gap_1()
+        .children(SWATCHES.map(|(color, name)| {
+            let selected = current == color;
+            row()
+                .id(name)
+                .size(px(27.))
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .border_2()
+                .border_color(rgb(if selected { c.accent } else { c.paper }))
+                .hover(move |r| r.bg(rgb(c.tint)))
+                .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(name).build(w, cx))
+                .child(
+                    row()
+                        .size(px(19.))
+                        .rounded_full()
+                        .justify_center()
+                        .bg(rgb(color))
+                        .when(selected, |v| {
+                            v.child(icon(Glyph::Check, 13., theme::check_color(color)))
+                        }),
+                )
+                .on_click(cx.listener(move |p, _, w, cx| {
+                    p.editing()
+                        .color
+                        .update(cx, |picker, cx| picker.set_value(rgb(color), w, cx));
+                }))
+        }))
+        .child(div().mx_1p5().w(px(1.)).h(px(16.)).bg(rgb(c.line)))
+        .child(
+            row()
+                .text_size(px(12.))
+                .text_color(rgb(c.muted))
+                .cursor_pointer()
+                .child(
+                    ColorPicker::new(picker)
+                        .with_size(gpui_component::Size::Small)
+                        .featured_colors(
+                            SWATCHES
+                                .into_iter()
+                                .map(|(color, _)| rgb(color).into())
+                                .collect(),
+                        )
+                        .anchor(Anchor::TopRight)
+                        .label("自定义")
+                        .accessibility_label("自定义主题色"),
+                ),
+        )
+}
+
 pub(super) struct Editor {
+    models: ModelPicker,
+    color: Entity<ColorPickerState>,
     _changes: Vec<Subscription>,
     pub(super) focus: FocusHandle,
     pub(super) form_open: bool,
@@ -35,7 +164,6 @@ pub(super) struct Editor {
     focused: Option<EntityId>,
     recording: Option<(usize, Recording)>,
     held: Chord,
-    key_error: Option<&'static str>,
     profile: Profile,
     url: Field,
     extra: Field,
@@ -91,7 +219,7 @@ impl Editor {
                 &p.app_id
             },
             match p.kind {
-                Kind::Chat => "填写服务端的模型名称",
+                Kind::Chat => "获取后选择，或手动填写模型名称",
                 Kind::Azure => "如 eastasia，全球资源可留空",
                 Kind::Baidu => "百度翻译控制台中的 APP ID",
                 _ => "",
@@ -122,7 +250,7 @@ impl Editor {
             w,
             cx,
         );
-        let changes = [&url, &extra, &key, &max]
+        let mut changes: Vec<_> = [&url, &extra, &key, &max]
             .into_iter()
             .map(|field| {
                 cx.subscribe_in(field, w, |panel, field, event: &InputEvent, w, cx| {
@@ -141,6 +269,15 @@ impl Editor {
                             cx.notify()
                         }
                         InputEvent::Change => {
+                            let e = panel.editing();
+                            if e.profile.kind == Kind::Chat && (field == &e.url || field == &e.key)
+                            {
+                                // A draft key belongs only to the address where it was typed.
+                                if field == &e.url && !e.key.read(cx).value().is_empty() {
+                                    e.key.update(cx, |v, cx| v.set_value("", w, cx));
+                                }
+                                panel.invalidate_models(cx);
+                            }
                             panel.notice.clear();
                             cx.notify()
                         }
@@ -152,7 +289,35 @@ impl Editor {
                 })
             })
             .collect();
+        let color = cx.new(|cx| ColorPickerState::new(w, cx).default_value(rgb(s.theme_color)));
+        // The picker also notifies on hover. Preview slider changes live, and
+        // persist the final RGB value just once when the popover closes.
+        let mut previous = (s.theme_color, false);
+        changes.push(cx.observe_in(&color, w, move |panel, picker, w, cx| {
+            let state = picker.read(cx);
+            let Some(value) = state.value() else { return };
+            let open = state.is_open();
+            let color = theme::swatch_rgb(value, palette(cx).paper);
+            if (color, open) == previous {
+                return;
+            }
+            previous = (color, open);
+            if open {
+                theme::preview(panel.config.appearance, color, w, cx);
+                return;
+            }
+            if color != panel.config.theme_color {
+                panel.preference(cx, |s| s.theme_color = color);
+            }
+            theme::apply(&panel.config, w, cx);
+            let saved = panel.config.theme_color;
+            if color != saved || value.a < 1. {
+                picker.update(cx, |state, cx| state.set_value(rgb(saved), w, cx));
+            }
+        }));
         Self {
+            models: ModelPicker::new(w, cx, &mut changes),
+            color,
             _changes: changes,
             focus: cx.focus_handle(),
             form_open: true,
@@ -160,7 +325,6 @@ impl Editor {
             focused: None,
             recording: None,
             held: Chord::default(),
-            key_error: None,
             url,
             extra,
             key,
@@ -186,13 +350,16 @@ impl Editor {
         p
     }
     pub(super) fn general(&self, s: &Settings, cx: &Context<Panel>) -> Div {
+        let c = palette(cx);
         let recording = self.recording.as_ref().map(|r| r.0);
         let registered = Recording::active(cx, self.recording.as_ref().map(|r| &r.1));
-        let mut rows = surface();
-        for (i, (glyph, title)) in [
-            (Glyph::Search, "打开搜索"),
-            (Glyph::Scan, "框选识别"),
-            (Glyph::Clipboard, "查询剪贴板"),
+        let bindings = s.bindings();
+        let mut rows = surface(cx);
+        for (i, (glyph, title, hint)) in [
+            (Glyph::Search, "打开搜索", "手动输入"),
+            (Glyph::Scan, "框选识别", "拖动框选"),
+            (Glyph::Clipboard, "查询剪贴板", "先复制，再查询"),
+            (Glyph::Selection, "选中查词", "选中文字后直接查询"),
         ]
         .into_iter()
         .enumerate()
@@ -201,41 +368,52 @@ impl Editor {
             let target = row()
                 .id(("key", i))
                 .justify_between()
-                .h(px(48.))
+                .h(px(38.))
                 .cursor_pointer()
                 .rounded_md()
-                .px_2()
+                .px_3()
                 .when(active, |v| {
-                    v.bg(rgb(TINT))
+                    v.bg(rgb(c.tint))
                         .on_mouse_down_out(cx.listener(|p, _, _, cx| p.cancel_recording(cx)))
                 })
-                .when(!active, |v| v.hover(|s| s.bg(rgb(SOFT))))
+                .when(!active, |v| v.hover(move |s| s.bg(rgb(c.soft))))
                 .child(
                     row()
                         .gap_3()
-                        .child(icon(glyph, 17., if active { ACCENT } else { MUTED }))
+                        .child(icon(glyph, 17., if active { c.accent } else { c.muted }))
                         .child(title)
+                        .when(!active && registered[i], |r| {
+                            r.child(
+                                small(cx, hint)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
+                            )
+                        })
                         .when(!active && !registered[i], |r| {
-                            r.child(small("未生效").text_color(rgb(0xb1462c)))
+                            r.child(small(cx, "未生效").text_color(rgb(c.danger)))
                         }),
                 )
                 .when(active, |v| {
                     let held = self.held.modifiers();
                     v.child(
                         row()
-                            .child(icon(Glyph::Keyboard, 18., ACCENT))
-                            .when(!held.is_empty(), |v| v.child(keycaps(&held)))
+                            .child(icon(Glyph::Keyboard, 18., c.accent))
+                            .when(!held.is_empty(), |v| v.child(keycaps(cx, &held)))
                             .child(
-                                small(if held.is_empty() {
-                                    "请按下组合键…"
-                                } else {
-                                    "…"
-                                })
-                                .text_color(rgb(ACCENT)),
+                                small(
+                                    cx,
+                                    if held.is_empty() {
+                                        "请按下组合键…"
+                                    } else {
+                                        "…"
+                                    },
+                                )
+                                .text_color(rgb(c.accent)),
                             ),
                     )
                 })
-                .when(!active, |v| v.child(keycaps(&s.shortcuts[i])))
+                .when(!active, |v| v.child(keycaps(cx, &bindings[i])))
                 .on_click(cx.listener(move |p, _, w, cx| {
                     if active {
                         p.cancel_recording(cx)
@@ -244,138 +422,107 @@ impl Editor {
                     }
                 }));
             if i > 0 {
-                rows = rows.child(rule())
+                rows = rows.child(rule(cx))
             }
             rows = rows.child(target);
         }
-        let choices = [
-            (AccentDisplay::Uk, "英式"),
-            (AccentDisplay::Us, "美式"),
-            (AccentDisplay::Both, "英美"),
-        ];
-        let index = choices
-            .iter()
-            .position(|(a, _)| s.accent_display == *a)
-            .unwrap_or(2);
-        let left = px(3. + index as f32 * 58.);
-        let marker = div()
-            .absolute()
-            .top(px(3.))
-            .w(px(58.))
-            .h(px(27.))
-            .rounded(px(6.))
-            .bg(rgb(PAPER))
-            .shadow_sm();
-        let marker = if s.motion {
-            marker
-                .with_spring(
-                    "accent-position",
-                    SpringAnimation::new(SpringConfig::new(680., 52., 1.))
-                        .to(left)
-                        .with_epsilon(0.2),
-                    |v, x| v.left(x),
-                )
-                .into_any_element()
-        } else {
-            marker.left(left).into_any_element()
-        };
-        let accents = row()
-            .relative()
-            .gap_0()
-            .p(px(3.))
-            .rounded_lg()
-            .bg(rgb(SOFT))
-            .child(marker)
-            .children(choices.map(|(a, label)| {
-                row()
-                    .justify_center()
-                    .id(label)
-                    .cursor_pointer()
-                    .w(px(58.))
-                    .h(px(27.))
-                    .text_size(px(13.))
-                    .text_color(rgb(if s.accent_display == a { INK } else { MUTED }))
-                    .hover(|v| v.text_color(rgb(ACCENT)))
-                    .child(label)
-                    .on_click(cx.listener(move |p, _, _, cx| p.set_accent(a, cx)))
-            }));
+        let appearance = segmented(
+            "appearance-position",
+            [
+                (Appearance::System, "跟随系统"),
+                (Appearance::Light, "浅色"),
+                (Appearance::Dark, "深色"),
+            ],
+            s.appearance,
+            s.motion,
+            cx,
+            Panel::set_appearance,
+        );
+        let accents = segmented(
+            "accent-position",
+            [
+                (AccentDisplay::Uk, "英式"),
+                (AccentDisplay::Us, "美式"),
+                (AccentDisplay::Both, "英美"),
+            ],
+            s.accent_display,
+            s.motion,
+            cx,
+            |p, a, _, cx| p.set_accent(a, cx),
+        );
         let motion = toggle("motion", s.motion, cx, |p, cx| {
             p.preference(cx, |s| s.motion = !s.motion)
         });
-        let pref_row = |g, title, description| {
+        let pref_row = |g, title: &'static str| {
             row()
                 .gap_3()
                 .px_3()
-                .py_3()
-                .child(icon(g, 20., ACCENT))
-                .child(
-                    column()
-                        .gap_0p5()
-                        .flex_1()
-                        .child(heading(title))
-                        .child(small(description)),
-                )
+                .h(px(48.))
+                .child(icon(g, 18., c.accent))
+                .child(div().flex_1().child(title))
         };
         column()
             .gap_3()
-            .child(heading("显示与发音"))
+            .child(heading("外观与发音"))
             .child(
-                surface()
-                    .mb_3()
-                    .child(
-                        pref_row(Glyph::Speaker, "英语口音", "选择词卡显示的音标和发音")
-                            .child(accents),
-                    )
-                    .child(rule())
-                    .child(
-                        pref_row(Glyph::Spark, "界面动效", "切换页面和显示词卡时使用动画")
-                            .child(motion),
-                    ),
+                surface(cx)
+                    .mb_2()
+                    .child(pref_row(Glyph::Appearance, "外观").child(appearance))
+                    .child(rule(cx))
+                    .child(pref_row(Glyph::Palette, "主题色").child(color_choices(
+                        &self.color,
+                        s.theme_color,
+                        cx,
+                    )))
+                    .child(rule(cx))
+                    .child(pref_row(Glyph::Speaker, "英语口音").child(accents))
+                    .child(rule(cx))
+                    .child(pref_row(Glyph::Spark, "界面动效").child(motion)),
             )
             .child(
-                column()
-                    .gap_1()
-                    .child(
-                        row().justify_between().child(heading("快捷键")).child(
-                            div()
-                                .id("default-keys")
-                                .text_size(px(12.))
-                                .cursor_pointer()
-                                .text_color(rgb(ACCENT))
-                                .hover(|v| v.underline())
-                                .child("恢复默认")
-                                .on_click(cx.listener(|p, _, _, cx| {
-                                    p.set_keys(Settings::default().shortcuts, cx)
-                                })),
-                        ),
-                    )
-                    .child(
-                        small(if recording.is_some() {
-                            self.key_error.unwrap_or("按 Esc 取消录制")
+                row()
+                    .gap_3()
+                    .child(heading("快捷键"))
+                    .child(small(
+                        cx,
+                        if recording.is_some() {
+                            "按 Esc 取消录制"
                         } else {
-                            "点击任一行，按下新的组合键即可保存"
-                        })
-                        .when(recording.is_some() && self.key_error.is_some(), |v| {
-                            v.text_color(rgb(0xb1462c))
-                        }),
+                            "点击一行即可录制"
+                        },
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("default-keys")
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .text_color(rgb(c.accent))
+                            .hover(|v| v.underline())
+                            .child("恢复默认")
+                            .on_click(cx.listener(|p, _, _, cx| {
+                                p.set_keys(Settings::default().bindings(), cx)
+                            })),
                     ),
             )
             .child(rows)
             .when(cfg!(target_os = "macos"), |r| {
                 r.child(button(
                     "enable",
-                    "允许辅助功能以拦截 Option 单击并取词",
+                    "允许辅助功能以读取选区和使用 Option 点词",
                     false,
                     cx,
-                    |_panel, _, _| {
+                    |_panel, _, _cx| {
                         #[cfg(target_os = "macos")]
                         {
-                            _panel.notice = if native::authorize() {
-                                "已启用点词"
-                            } else {
-                                "请在系统设置中授权辅助功能后再次点击"
-                            }
-                            .into();
+                            _panel.flash(
+                                if native::authorize() {
+                                    "已启用点词"
+                                } else {
+                                    "请在系统设置中授权辅助功能后再次点击"
+                                },
+                                _cx,
+                            );
                         }
                     },
                 ))
@@ -400,7 +547,6 @@ impl Panel {
         self.notice.clear();
         let e = self.editing();
         e.recording = Some((index, Recording::begin(cx)));
-        e.key_error = None;
         e.held = chord(w.modifiers());
         w.focus(&e.focus, cx);
         cx.notify()
@@ -433,25 +579,44 @@ impl Panel {
             self.cancel_recording(cx);
             return true;
         }
-        match chord(event.keystroke.modifiers).record(&self.config.shortcuts, index, key) {
+        match chord(event.keystroke.modifiers).record(&self.config.bindings(), index, key) {
             Ok(keys) => self.set_keys(keys, cx),
-            Err(msg) => {
-                self.editing().key_error = Some(msg);
-                cx.notify()
-            }
+            Err(msg) => self.flash(msg, cx),
         }
         true
     }
-    fn set_keys(&mut self, keys: [String; 3], cx: &mut Context<Self>) {
+    fn set_keys(&mut self, keys: [String; 4], cx: &mut Context<Self>) {
         let (edited, guard) = self
             .editing()
             .recording
             .take()
             .map(|(i, g)| (Some(i), g))
             .unwrap_or_else(|| (None, Recording::begin(cx)));
-        let result = self.change_settings(|s| s.shortcuts = keys, |s| guard.commit(s, edited));
-        self.notice = result.err().unwrap_or_default().into();
-        cx.notify()
+        let result = self.change_settings(|s| s.set_bindings(keys), |s| guard.commit(s, edited));
+        self.flash(result.err().unwrap_or_default(), cx)
+    }
+    #[cfg(feature = "visual-tests")]
+    pub(crate) fn preview_slider(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.editing().color.update(cx, |picker, cx| {
+            picker.update_color(rgb(0x33bbcc).into(), w, cx);
+            picker.update_color(rgb(0x018c80).into(), w, cx);
+        });
+    }
+    pub(crate) fn color_picker_open(&self, cx: &App) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|ed| ed.color.read(cx).is_open())
+    }
+    pub(crate) fn set_appearance(
+        &mut self,
+        mode: Appearance,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.config.appearance != mode {
+            self.preference(cx, |s| s.appearance = mode);
+            theme::apply(&self.config, w, cx);
+        }
     }
     pub(crate) fn set_accent(&mut self, a: AccentDisplay, cx: &mut Context<Self>) {
         if self.config.accent_display != a {
@@ -460,8 +625,7 @@ impl Panel {
     }
     fn preference(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
         let result = self.change_settings(change, |s| s.save(&light_dict::data_dir()?));
-        self.notice = result.err().unwrap_or_default().into();
-        cx.notify()
+        self.flash(result.err().unwrap_or_default(), cx)
     }
     fn change_settings(
         &mut self,
@@ -499,7 +663,8 @@ impl Panel {
     }
     fn save_service(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.editing().attempted = true;
-        if let Some((field, _)) = self.editing().issues(cx).into_iter().next() {
+        if let Some((field, message)) = self.editing().issues(cx).into_iter().next() {
+            self.flash(message, cx);
             if field == self.editing().max {
                 self.editing().show_usage = true;
             }
@@ -557,9 +722,9 @@ impl Panel {
                 self.editor = Some(Editor::new(&self.config, w, cx));
                 self.open_services(cx);
                 w.focus(&self.editing().focus, cx);
-                self.notice = "服务设置已更新".into()
+                self.flash("服务设置已更新", cx)
             }
-            Err(e) => self.notice = e.into(),
+            Err(e) => self.flash(e, cx),
         }
     }
     fn remove(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -589,9 +754,9 @@ impl Panel {
                 self.editor = Some(Editor::new(&self.config, w, cx));
                 self.open_services(cx);
                 w.focus(&self.editing().focus, cx);
-                self.notice = "服务设置已更新".into()
+                self.flash("服务设置已更新", cx)
             }
-            Err(e) => self.notice = e.into(),
+            Err(e) => self.flash(e, cx),
         }
     }
 }

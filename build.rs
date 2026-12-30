@@ -1,4 +1,12 @@
 fn main() {
+    #[cfg(windows)]
+    if std::env::var_os("CARGO_FEATURE_DESKTOP").is_some() {
+        println!("cargo:rerun-if-changed=assets/icon.rc");
+        println!("cargo:rerun-if-changed=assets/light-dict.ico");
+        embed_resource::compile_for("assets/icon.rc", ["light-dict"], embed_resource::NONE)
+            .manifest_required()
+            .expect("compile LightDict application icon");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos")
         || std::env::var_os("CARGO_FEATURE_DESKTOP").is_none()
     {

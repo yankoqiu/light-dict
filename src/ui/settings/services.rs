@@ -35,11 +35,12 @@ fn badge(provider: Provider) -> Div {
         .size(px(30.))
         .rounded(px(9.))
         .bg(rgb(provider.3))
-        .text_color(rgb(PAPER))
+        .text_color(rgb(0xffffff))
         .font_weight(FontWeight::SEMIBOLD)
         .child(provider.2)
 }
 fn provider_tile(index: usize, cx: &Context<Panel>) -> Stateful<Div> {
+    let c = palette(cx);
     let provider = PROVIDERS[index];
     row()
         .id(("provider", index))
@@ -50,9 +51,9 @@ fn provider_tile(index: usize, cx: &Context<Panel>) -> Stateful<Div> {
         .px_3()
         .cursor_pointer()
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(c.line))
         .rounded(px(12.))
-        .hover(|v| v.border_color(rgb(0xbbd4fb)).bg(rgb(0xf5f9ff)))
+        .hover(move |v| v.border_color(rgb(c.accent)).bg(rgb(c.wash)))
         .child(badge(provider))
         .child(
             div()
@@ -61,7 +62,7 @@ fn provider_tile(index: usize, cx: &Context<Panel>) -> Stateful<Div> {
                 .font_weight(FontWeight::MEDIUM)
                 .child(provider.1),
         )
-        .child(icon(Glyph::Right, 14., MUTED))
+        .child(icon(Glyph::Right, 14., c.muted))
         .on_click(cx.listener(move |p, _, w, cx| p.add_provider(index, w, cx)))
 }
 fn presets(ids: &[usize], cx: &Context<Panel>) -> Div {
@@ -87,9 +88,10 @@ impl Editor {
         PROVIDERS[provider_index(&self.profile)].1
     }
     pub(in crate::ui) fn providers(&self, s: &Settings, cx: &Context<Panel>) -> Div {
+        let c = palette(cx);
         let mut out = column().gap_3();
         if !s.profiles.is_empty() {
-            let mut saved = surface();
+            let mut saved = surface(cx);
             for (i, p) in s.profiles.iter().enumerate() {
                 let profile = p.clone();
                 let provider = PROVIDERS[provider_index(p)];
@@ -102,40 +104,43 @@ impl Editor {
                     _ => "未启用",
                 };
                 if i > 0 {
-                    saved = saved.child(rule());
+                    saved = saved.child(rule(cx));
                 }
-                saved =
-                    saved.child(
-                        row()
-                            .id(("saved", i))
-                            .px_3()
-                            .py_2p5()
-                            .rounded_lg()
-                            .hover(|v| v.bg(rgb(SOFT)))
-                            .cursor_pointer()
-                            .gap_3()
-                            .child(badge(provider))
-                            .child(
-                                column()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0()
-                                    .child(heading(provider.1))
-                                    .when(!p.model.is_empty(), |v| {
-                                        v.child(
-                                            small(p.model.clone())
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .overflow_hidden(),
-                                        )
-                                    }),
-                            )
-                            .child(small(usage).when(trans || learn, |v| v.text_color(rgb(ACCENT))))
-                            .child(icon(Glyph::Right, 15., MUTED))
-                            .on_click(cx.listener(move |p, _, w, cx| {
+                saved = saved.child(
+                    row()
+                        .id(("saved", i))
+                        .px_3()
+                        .py_2p5()
+                        .rounded_lg()
+                        .hover(move |v| v.bg(rgb(c.soft)))
+                        .cursor_pointer()
+                        .gap_3()
+                        .child(badge(provider))
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0()
+                                .child(heading(provider.1))
+                                .when(!p.model.is_empty(), |v| {
+                                    v.child(
+                                        small(cx, p.model.clone())
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .overflow_hidden(),
+                                    )
+                                }),
+                        )
+                        .child(
+                            small(cx, usage).when(trans || learn, |v| v.text_color(rgb(c.accent))),
+                        )
+                        .child(icon(Glyph::Right, 15., c.muted))
+                        .on_click(
+                            cx.listener(move |p, _, w, cx| {
                                 p.select_profile(profile.clone(), w, cx)
-                            })),
-                    );
+                            }),
+                        ),
+                );
             }
             out = out.child(heading("已保存")).child(saved.mb_2());
         }
@@ -147,7 +152,10 @@ impl Editor {
                 } else {
                     "添加翻译服务"
                 }))
-                .child(small("本地查词无需配置。翻译句子时才会使用你启用的服务。")),
+                .child(small(
+                    cx,
+                    "本地查词无需配置。翻译句子时才会使用你启用的服务。",
+                )),
         )
         .child(presets(&[0, 1, 2, 3], cx))
         .child(
@@ -155,7 +163,7 @@ impl Editor {
                 .mt_2()
                 .gap_1()
                 .child(heading("AI 翻译与讲解"))
-                .child(small("支持云端接口和本机模型，可单独开启学习讲解。")),
+                .child(small(cx, "支持云端接口和本机模型，可单独开启学习讲解。")),
         )
         .child(presets(&[4, 6, 7, 5], cx))
         .child(
@@ -168,13 +176,16 @@ impl Editor {
                     cx,
                     |p, w, cx| p.add_provider(8, w, cx),
                 ))
-                .child(small("OpenAI Chat Completions")),
+                .child(small(cx, "OpenAI Chat Completions")),
         )
     }
     pub(super) fn first_field(&self) -> Field {
         match self.profile.kind {
             Kind::Chat if provider_index(&self.profile) == 8 => self.url.clone(),
-            Kind::Chat | Kind::Baidu => self.extra.clone(),
+            Kind::Chat if self.profile.endpoint().is_ok_and(|url| loopback(&url)) => {
+                self.extra.clone()
+            }
+            Kind::Baidu => self.extra.clone(),
             _ => self.key.clone(),
         }
     }
@@ -184,9 +195,6 @@ impl Editor {
         let target = p.endpoint();
         if let Err(e) = target.as_ref() {
             errors.push((self.url.clone(), *e));
-        }
-        if p.kind == Kind::Chat && p.model.is_empty() {
-            errors.push((self.extra.clone(), "请填写服务端提供的模型名称"))
         }
         if p.kind == Kind::Baidu && p.app_id.is_empty() {
             errors.push((self.extra.clone(), "请填写 APP ID，它与密钥不同"))
@@ -199,6 +207,9 @@ impl Editor {
             } else if p.credential_ref.is_none() && !(p.kind == Kind::Chat && loopback(&url)) {
                 errors.push((self.key.clone(), "请粘贴服务密钥"))
             }
+        }
+        if p.kind == Kind::Chat && p.model.is_empty() {
+            errors.push((self.extra.clone(), "请选择或填写模型名称"))
         }
         let max = value(&self.max, cx);
         if !max.is_empty() && !max.parse::<i64>().is_ok_and(|n| n > 0) {
@@ -213,6 +224,7 @@ impl Editor {
         index: isize,
         cx: &Context<Panel>,
     ) -> Div {
+        let c = palette(cx);
         let secret = field == &self.key;
         let error = if self.attempted {
             self.issues(cx)
@@ -223,14 +235,14 @@ impl Editor {
             None
         };
         let state = field.clone();
-        let focused = self.focused == Some(field.entity_id());
+        let focused = !self.models.open && self.focused == Some(field.entity_id());
         let masked = field.read(cx).presentation().is_masked();
         let border = if error.is_some() {
-            0xd55a52
+            c.danger
         } else if focused {
-            ACCENT
+            c.accent
         } else {
-            0xd7dee8
+            c.border
         };
         let input = row()
             .h(px(38.))
@@ -238,7 +250,7 @@ impl Editor {
             .border_1()
             .border_color(rgb(border))
             .rounded(px(10.))
-            .bg(rgb(if focused { PAPER } else { 0xfafbfd }))
+            .bg(rgb(if focused { c.paper } else { c.sidebar }))
             .when(focused, |s| s.border_2())
             .child(
                 div().min_w_0().flex_1().child(
@@ -251,9 +263,9 @@ impl Editor {
             )
             .when(secret, |v| {
                 v.child(
-                    small(if masked { "显示" } else { "隐藏" })
+                    small(cx, if masked { "显示" } else { "隐藏" })
                         .id("show-key")
-                        .text_color(rgb(ACCENT))
+                        .text_color(rgb(c.accent))
                         .cursor_pointer()
                         .px_1()
                         .on_mouse_down(MouseButton::Left, |_, w, cx| {
@@ -280,9 +292,9 @@ impl Editor {
                     .child(title),
             )
             .child(input)
-            .when_some(error, |v, e| v.child(small(e).text_color(rgb(0xbc352f))))
     }
     pub(in crate::ui) fn render_form(&self, s: &Settings, cx: &Context<Panel>) -> Div {
+        let c = palette(cx);
         let kind = self.profile.kind;
         let chat = kind == Kind::Chat;
         let draft = self.draft(cx);
@@ -305,9 +317,12 @@ impl Editor {
             row()
                 .justify_between()
                 .flex_wrap()
-                .child(small(host.unwrap_or_else(|| "请填写接口地址".to_string())))
+                .child(small(
+                    cx,
+                    host.unwrap_or_else(|| "请填写接口地址".to_string()),
+                ))
                 .when_some(console, |v, url| {
-                    v.child(link("console", "服务商控制台 ↗", url))
+                    v.child(link(cx, "console", "服务商控制台 ↗", url))
                 }),
         );
         if kind == Kind::DeepL {
@@ -324,9 +339,7 @@ impl Editor {
             ))
         }
         if chat {
-            body = body
-                .child(self.field_view("服务地址", &self.url, 1, cx))
-                .child(self.field_view("模型名称", &self.extra, 2, cx));
+            body = body.child(self.field_view("服务地址", &self.url, 1, cx));
         } else if kind == Kind::Baidu {
             body = body.child(self.field_view("APP ID", &self.extra, 2, cx))
         }
@@ -337,11 +350,23 @@ impl Editor {
         } else {
             "服务密钥（API Key）"
         };
-        body = body.child(self.field_view(key_label, &self.key, 3, cx));
+        body = body.child(self.field_view(key_label, &self.key, if chat { 2 } else { 3 }, cx));
+        if chat {
+            body = body.child(
+                row()
+                    .items_end()
+                    .child(
+                        self.field_view("模型名称", &self.extra, 3, cx)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(self.models.button(&self.extra, cx)),
+            );
+        }
         if kind == Kind::Azure {
             body = body.child(self.field_view("资源区域（可选）", &self.extra, 4, cx));
         }
-        let mut options = surface().child(
+        let mut options = surface(cx).child(
             row()
                 .px_3()
                 .py_2()
@@ -353,7 +378,7 @@ impl Editor {
                 })),
         );
         if chat {
-            options = options.child(rule()).child(
+            options = options.child(rule(cx)).child(
                 row()
                     .px_3()
                     .py_2()
@@ -377,9 +402,9 @@ impl Editor {
                         Glyph::Right
                     },
                     15.,
-                    MUTED,
+                    c.muted,
                 ))
-                .child(small("高级设置与用量"))
+                .child(small(cx, "高级设置与用量"))
                 .on_click(cx.listener(|p, _, _, cx| {
                     let e = p.editing();
                     e.show_usage = !e.show_usage;
@@ -421,13 +446,14 @@ impl Editor {
                         ),
                 )
                 .when(!self.usage.is_empty(), |v| {
-                    v.child(small(self.usage.clone()))
+                    v.child(small(cx, self.usage.clone()))
                 })
                 .child(small(
+                    cx,
                     "仅统计本机用量，以服务商账单为准。AI 讲解需手动触发，网关可能转发请求。",
                 ))
                 .when_some(draft.endpoint().ok(), |v, url| {
-                    v.child(small(format!("请求地址  {url}")))
+                    v.child(small(cx, format!("请求地址  {url}")))
                 });
             body = body.child(appear(advanced, "more-settings", s.motion));
         }
@@ -455,16 +481,17 @@ impl Editor {
                             }
                         },
                     ))
-                    .child(small("发送 Hello.，可能计费")),
+                    .child(small(cx, "发送 Hello.，可能计费")),
             )
         }
         body
     }
     pub(in crate::ui) fn form_actions(&self, s: &Settings, cx: &Context<Panel>) -> Div {
+        let c = palette(cx);
         let saved = s.profiles.iter().any(|p| p.id == self.profile.id);
         row()
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(c.line))
             .h(px(62.))
             .flex_shrink_0()
             .when(saved, |v| {
@@ -481,7 +508,7 @@ impl Editor {
                 ))
             })
             .when(!saved, |v| {
-                v.child(small("密钥仅保存到系统凭据库").flex_1())
+                v.child(small(cx, "密钥仅保存到系统凭据库").flex_1())
             })
             .child(div().flex_1())
             .child(button("cancel-service", "取消", false, cx, Panel::go_up))
@@ -498,11 +525,9 @@ impl Panel {
     }
     pub(super) fn next_field(&mut self, field: &Field, w: &mut Window, cx: &mut Context<Self>) {
         let e = self.editing();
-        let next = if field == &e.url {
-            Some(e.extra.clone())
-        } else if field == &e.extra && e.profile.kind != Kind::Azure {
+        let next = if field == &e.url || field == &e.extra && e.profile.kind == Kind::Baidu {
             Some(e.key.clone())
-        } else if field == &e.key && e.profile.kind == Kind::Azure {
+        } else if field == &e.key && matches!(e.profile.kind, Kind::Azure | Kind::Chat) {
             Some(e.extra.clone())
         } else {
             None
@@ -532,6 +557,18 @@ impl Panel {
         assert!(ed.issues(cx).is_empty());
         ed.max.update(cx, |v, cx| v.set_value("0", w, cx));
         assert_eq!(ed.issues(cx).len(), 1);
+        ed.url
+            .update(cx, |v, cx| v.set_value(CHAT_PRESETS[0].1, w, cx));
+        ed.max.update(cx, |v, cx| v.set_value("", w, cx));
+        ed.extra.update(cx, |v, cx| v.set_value("", w, cx));
+        ed.key.update(cx, |v, cx| v.set_value("test-only", w, cx));
+        cx.notify();
+    }
+    #[cfg(feature = "visual-tests")]
+    pub(crate) fn check_chosen_model(&self, name: &str, cx: &App) {
+        let ed = self.editor.as_ref().unwrap();
+        assert_eq!(ed.draft(cx).model, name);
+        assert!(ed.issues(cx).is_empty());
     }
     pub(crate) fn preview_page(&mut self, page: i32, w: &mut Window, cx: &mut Context<Self>) {
         if page == 8 {

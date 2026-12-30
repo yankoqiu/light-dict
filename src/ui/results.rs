@@ -1,12 +1,42 @@
 use super::*;
 use gpui_component::input::Input;
 impl Panel {
-    pub(super) fn results(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn dictionary_results(&self, mut body: Div, cx: &Context<Self>) -> Div {
+        if !self.notice.is_empty() && self.notice != "已复制" {
+            body = body.child(small(cx, self.notice.clone()));
+        }
+        if self.original.is_empty()
+            || (self.entries.is_empty()
+                && !self.busy
+                && self.analysis.is_empty()
+                && self.focus.is_none())
+        {
+            return body;
+        }
+        let mut results = column().gap_3();
+        if let Some(entry) = self.current_entry() {
+            results = results.child(self.word(entry, cx));
+        }
+        if self.entries.is_empty() || self.focus.is_some() || !self.analysis.is_empty() || self.busy
+        {
+            results = results.child(self.results(cx));
+        }
+        body.child(appear(
+            results,
+            ("lookup", self.transition),
+            self.config.motion,
+        ))
+    }
+    fn results(&self, cx: &Context<Self>) -> Div {
+        let c = palette(cx);
         let mut out = column();
         if let Some(word) = &self.focus {
             let word = word.clone();
             out = out
-                .child(small(format!("只发送目标词「{word}」和下方核对过的一句话")))
+                .child(small(
+                    cx,
+                    format!("只发送目标词「{word}」和下方核对过的一句话"),
+                ))
                 .child(Input::new(&self.context))
                 .child(button(
                     "confirm",
@@ -28,82 +58,25 @@ impl Panel {
                     },
                 ));
         }
-        if !self.translation.is_empty() {
-            out = out.child(
-                column()
-                    .bg(rgb(TINT))
-                    .rounded_lg()
-                    .p_3()
-                    .child(small(if self.streaming {
-                        "译文 · 生成中"
-                    } else {
-                        "译文"
-                    }))
-                    .child(Label::new(self.translation.clone()).selectable(true)),
-            );
-        }
         if !self.analysis.is_empty() {
             out = out.child(
                 column()
+                    .id("analysis-text")
                     .p_3()
-                    .bg(rgb(SOFT))
+                    .bg(rgb(c.soft))
                     .rounded_md()
-                    .child(small("AI 生成 · 内容可能有误"))
+                    .child(small(cx, "AI 生成 · 内容可能有误"))
                     .child(Label::new(self.analysis.clone()).selectable(true)),
             );
         }
-        out.when(self.entries.is_empty(), |s| s.child(self.query_actions(cx)))
-            .when(!self.translation.is_empty() && !self.busy, |s| {
-                s.child(row().child(tool(
-                    "copy-output",
-                    Glyph::Copy,
-                    "复制译文",
-                    cx,
-                    |p, _, cx| p.copy(p.translation.clone(), cx),
-                )))
-            })
-    }
-    pub(super) fn query_actions(&self, cx: &Context<Self>) -> Div {
-        let card = self.source == Source::Pick;
-        row()
-            .gap_1()
-            .flex_wrap()
-            .when(card, |s| {
-                s.child(tool("edit", Glyph::Edit, "编辑原文", cx, |p, _, _| {
-                    p.send(Command::Edit(p.original.clone(), None))
-                }))
-            })
-            .when(!card, |s| {
-                s.child(button(
-                    "translate",
-                    "整句翻译",
-                    self.entries.is_empty(),
-                    cx,
-                    |p, _, _| p.request(Action::Translate),
-                ))
-            })
-            .when(self.entries.is_empty(), |v| {
-                v.child(tool(
-                    "original",
-                    Glyph::Copy,
-                    "复制原文",
-                    cx,
-                    |p, _, cx| p.copy(p.original.clone(), cx),
-                ))
-            })
-            .when(!card, |s| {
-                s.child(tool(
-                    "explain",
-                    Glyph::Spark,
-                    "学习解析",
-                    cx,
-                    |p, _, _| p.request(Action::Explain),
-                ))
-            })
-            .when(self.busy, |s| {
-                s.child(button("stop", "停止", false, cx, |p, _, _| {
-                    p.stop_request();
-                }))
-            })
+        out.when(self.busy, |s| {
+            s.child(row().child(small(cx, "正在处理…")).child(button(
+                "stop",
+                "停止",
+                false,
+                cx,
+                |p, _, _| p.stop_request(),
+            )))
+        })
     }
 }

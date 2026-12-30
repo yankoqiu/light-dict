@@ -4,6 +4,7 @@ pub enum Source {
     Pick,
     Input,
     Clipboard,
+    Selection,
     Region,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

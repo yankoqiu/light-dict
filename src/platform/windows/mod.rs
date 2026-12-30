@@ -1,8 +1,10 @@
 mod capture;
 mod mouse;
+mod selection;
 use crate::{Result, pick::*, speech::Accent};
 pub use capture::{recognize, worker};
-pub use mouse::{Hook, card, fit_expansion, forget_card, select, watch};
+pub use mouse::{Hook, card, fit_expansion, resize_card, select, set_floating, watch};
+pub use selection::{selected_text, selection_target};
 use std::ptr::null_mut;
 use windows::{
     Win32::{Media::Speech::*, System::Com::*, UI::Accessibility::*},

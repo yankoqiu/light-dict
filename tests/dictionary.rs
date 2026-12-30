@@ -53,3 +53,15 @@ fn imports_ecdict_and_never_guesses_accent() {
     assert!(import("bad\n".as_bytes(), &path).is_err());
     assert_eq!(db.lookup("write").unwrap().len(), 1);
 }
+
+#[test]
+fn related_phrases_are_real_entries_and_do_not_recurse() {
+    let db = Dictionary::sample().unwrap();
+    let p = db.related_phrase("Morning").unwrap().unwrap();
+    assert_eq!(p.text, "good morning");
+    assert_eq!(p.meaning, "早上好");
+    assert_eq!(db.related_phrase("look").unwrap().unwrap().text, "look up");
+    for term in ["词典", "good morning", "zzxyz", "%"] {
+        assert!(db.related_phrase(term).unwrap().is_none());
+    }
+}

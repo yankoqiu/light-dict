@@ -29,7 +29,7 @@ fn cover(b: Book) -> Div {
         .h(px(46.))
         .rounded(px(6.))
         .bg(rgb(color))
-        .text_color(rgb(PAPER))
+        .text_color(rgb(0xffffff))
         .shadow_sm()
         .child(
             div()
@@ -63,15 +63,16 @@ fn count(n: usize) -> String {
         n.to_string()
     }
 }
-fn credit(b: Book) -> Div {
+fn credit(cx: &App, b: Book) -> Div {
     row()
         .flex_wrap()
         .gap_1p5()
         .when_some(b.source(), |v, (name, url)| {
-            v.child(link(("credit", b as usize), name, url))
+            v.child(link(cx, ("credit", b as usize), name, url))
         })
         .when(b.learning(), |v| {
             v.child(link(
+                cx,
                 ("license", b as usize),
                 "CC BY-NC 4.0 ↗",
                 "https://creativecommons.org/licenses/by-nc/4.0/",
@@ -79,6 +80,7 @@ fn credit(b: Book) -> Div {
         })
         .when(b == Book::Ec, |v| {
             v.child(link(
+                cx,
                 "ipa",
                 "音标来源 ↗",
                 "https://github.com/open-dict-data/ipa-dict",
@@ -86,11 +88,14 @@ fn credit(b: Book) -> Div {
         })
 }
 impl Panel {
+    pub(super) fn filtering_with_ime(&self, cx: &App) -> bool {
+        self.page == Page::Library
+            && self
+                .browser
+                .as_ref()
+                .is_some_and(|b| b.filter.read(cx).is_composing())
+    }
     pub(crate) fn show_library(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.source == Source::Pick {
-            self.send(Command::Library);
-            return;
-        }
         if self.editor.is_none() {
             self.show_settings(w, cx)
         }
@@ -117,7 +122,7 @@ impl Panel {
         self.notice.clear();
         match self.services.download(b) {
             Ok(()) => self.watch_download(cx),
-            Err(e) => self.notice = e.into(),
+            Err(e) => self.flash(e, cx),
         }
         cx.notify()
     }
@@ -148,6 +153,7 @@ impl Panel {
         self.browser.as_ref().map_or("我的词典", |b| b.book.name())
     }
     fn book_row(&self, info: Info, cx: &Context<Self>) -> Div {
+        let c = palette(cx);
         let b = info.book;
         row()
             .gap_3()
@@ -162,7 +168,7 @@ impl Panel {
                     .cursor_pointer()
                     .rounded_lg()
                     .p_2()
-                    .hover(|v| v.bg(rgb(SOFT)))
+                    .hover(move |v| v.bg(rgb(c.soft)))
                     .child(cover(b))
                     .child(
                         column()
@@ -170,38 +176,37 @@ impl Panel {
                             .flex_1()
                             .min_w_0()
                             .child(heading(b.name()))
-                            .child(small(format!(
-                                "{} 个词条   ·   {}",
-                                count(info.count),
-                                if info.managed {
-                                    "已下载"
-                                } else if b == Book::Sample {
-                                    "内置"
-                                } else {
-                                    "本地"
-                                }
-                            ))),
+                            .child(small(
+                                cx,
+                                format!(
+                                    "{} 个词条   ·   {}",
+                                    count(info.count),
+                                    if info.managed {
+                                        "已下载"
+                                    } else if b == Book::Sample {
+                                        "内置"
+                                    } else {
+                                        "本地"
+                                    }
+                                ),
+                            )),
                     )
-                    .child(small("浏览").text_color(rgb(ACCENT)))
-                    .child(icon(Glyph::Right, 14., ACCENT))
+                    .child(small(cx, "浏览").text_color(rgb(c.accent)))
+                    .child(icon(Glyph::Right, 14., c.accent))
                     .on_click(cx.listener(move |p, _, w, cx| p.browse_book(b, w, cx))),
             )
             .child(toggle(
                 ("enabled", b as usize),
                 info.enabled,
                 cx,
-                move |p, _| {
-                    p.notice = p
-                        .services
-                        .library()
-                        .and_then(|mut lib| lib.toggle(b))
-                        .err()
-                        .unwrap_or_default()
-                        .into();
+                move |p, cx| {
+                    let result = p.services.library().and_then(|mut lib| lib.toggle(b));
+                    p.flash(result.err().unwrap_or_default(), cx);
                 },
             ))
     }
     fn store_row(&self, b: Book, cx: &Context<Self>) -> Div {
+        let c = palette(cx);
         let task = self.services.transfer().filter(|j| j.book == b);
         let active = task.as_ref().filter(|j| j.result().is_none());
         let failed = task.as_ref().and_then(|j| j.result()).and_then(|r| r.err());
@@ -209,7 +214,7 @@ impl Panel {
             row()
                 .flex_wrap()
                 .child(heading(b.name()))
-                .child(small(bytes(b.bytes()))),
+                .child(small(cx, bytes(b.bytes()))),
         );
         if let Some(job) = active {
             let fraction = job.fraction().clamp(0., 1.);
@@ -220,19 +225,19 @@ impl Panel {
             } else {
                 format!("正在下载  {:.0}%", fraction * 100.)
             };
-            details = details.child(small(state)).child(
-                div().h(px(4.)).bg(rgb(SOFT)).rounded_full().child(
+            details = details.child(small(cx, state)).child(
+                div().h(px(4.)).bg(rgb(c.soft)).rounded_full().child(
                     div()
                         .h_full()
                         .rounded_full()
                         .w(relative(fraction))
-                        .bg(rgb(ACCENT)),
+                        .bg(rgb(c.accent)),
                 ),
             );
         } else {
             details = details.child(
-                small(failed.unwrap_or(b.description()))
-                    .when(failed.is_some(), |v| v.text_color(rgb(0xb04727))),
+                small(cx, failed.unwrap_or(b.description()))
+                    .when(failed.is_some(), |v| v.text_color(rgb(c.danger))),
             );
         }
         row()
@@ -260,15 +265,15 @@ impl Panel {
                         .id(("download", b as usize))
                         .cursor_pointer()
                         .rounded_full()
-                        .bg(rgb(TINT))
+                        .bg(rgb(c.tint))
                         .h(px(30.))
                         .px_3()
                         .gap_1()
                         .flex_shrink_0()
                         .text_size(px(13.))
-                        .text_color(rgb(ACCENT))
-                        .hover(|v| v.bg(rgb(0xd7eaff)))
-                        .child(icon(Glyph::Download, 15., ACCENT))
+                        .text_color(rgb(c.accent))
+                        .hover(move |v| v.bg(rgb(c.highlight)))
+                        .child(icon(Glyph::Download, 15., c.accent))
                         .child(if failed.is_some() { "重试" } else { "下载" })
                         .on_click(cx.listener(move |p, _, _, cx| p.install_book(b, cx))),
                 )
@@ -277,7 +282,7 @@ impl Panel {
     pub(super) fn shelf(&self, cx: &Context<Self>) -> Div {
         let books = match self.services.library() {
             Ok(lib) => lib.list(),
-            Err(e) => return column().child(small(e)),
+            Err(e) => return column().child(small(cx, e)),
         };
         if let Some(browser) = &self.browser
             && let Some(info) = books.iter().find(|i| i.book == browser.book)
@@ -288,17 +293,17 @@ impl Panel {
             .into_iter()
             .filter(|b| !books.iter().any(|i| i.book == *b))
             .collect::<Vec<_>>();
-        let mut list = surface();
+        let mut list = surface(cx);
         for (i, info) in books.iter().copied().enumerate() {
             if i > 0 {
-                list = list.child(rule())
+                list = list.child(rule(cx))
             }
             list = list.child(self.book_row(info, cx));
         }
-        let mut more = surface();
+        let mut more = surface(cx);
         for (i, b) in remaining.iter().enumerate() {
             if i > 0 {
-                more = more.child(rule())
+                more = more.child(rule(cx))
             }
             more = more.child(self.store_row(*b, cx));
         }
@@ -308,10 +313,10 @@ impl Panel {
                 row()
                     .justify_between()
                     .child(heading("已安装"))
-                    .child(small(format!(
-                        "已启用 {} 部",
-                        books.iter().filter(|i| i.enabled).count()
-                    ))),
+                    .child(small(
+                        cx,
+                        format!("已启用 {} 部", books.iter().filter(|i| i.enabled).count()),
+                    )),
             )
             .child(list)
             .when(!remaining.is_empty(), |v| {
@@ -320,7 +325,7 @@ impl Panel {
                         .mt_2()
                         .justify_between()
                         .child(heading("在线词典"))
-                        .child(small("下载后即可离线查询")),
+                        .child(small(cx, "下载后即可离线查询")),
                 )
                 .child(more)
             })
@@ -334,25 +339,28 @@ impl Panel {
                                 .when(
                                     remaining.contains(&Book::Ec)
                                         || remaining.contains(&Book::Webster),
-                                    |s| s.child(small("来源")),
+                                    |s| s.child(small(cx, "来源")),
                                 )
-                                .when(remaining.contains(&Book::Ec), |s| s.child(credit(Book::Ec)))
+                                .when(remaining.contains(&Book::Ec), |s| {
+                                    s.child(credit(cx, Book::Ec))
+                                })
                                 .when(remaining.contains(&Book::Webster), |s| {
-                                    s.child(credit(Book::Webster))
+                                    s.child(credit(cx, Book::Webster))
                                 }),
                         )
                         .when(remaining.iter().any(|b| b.learning()), |v| {
                             v.child(
                                 row()
                                     .flex_wrap()
-                                    .child(credit(Book::Phrases))
-                                    .child(small("仅供非商业使用，已转换为本机索引。")),
+                                    .child(credit(cx, Book::Phrases))
+                                    .child(small(cx, "仅供非商业使用，已转换为本机索引。")),
                             )
                         }),
                 )
             })
     }
     fn browse(&self, b: &Browser, info: Info, cx: &Context<Self>) -> Div {
+        let c = palette(cx);
         let filter = b.filter.read(cx).value();
         let entries = self
             .services
@@ -364,19 +372,19 @@ impl Panel {
                 row()
                     .justify_between()
                     .flex_wrap()
-                    .child(small(format!("{} 个词条", count(info.count))))
-                    .child(credit(b.book)),
+                    .child(small(cx, format!("{} 个词条", count(info.count))))
+                    .child(credit(cx, b.book)),
             )
             .when(b.book.learning(), |v| {
-                v.child(small("仅供非商业使用，原始数据已转换为词条索引。"))
+                v.child(small(cx, "仅供非商业使用，原始数据已转换为词条索引。"))
             })
             .child(
                 row()
-                    .bg(rgb(SOFT))
+                    .bg(rgb(c.soft))
                     .rounded(px(10.))
                     .h(px(38.))
                     .px_3()
-                    .child(icon(Glyph::Search, 18., MUTED))
+                    .child(icon(Glyph::Search, 18., c.muted))
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&b.filter)
@@ -398,12 +406,12 @@ impl Panel {
             );
         let rows = match entries {
             Ok(r) => r,
-            Err(e) => return body.child(small(e)),
+            Err(e) => return body.child(small(cx, e)),
         };
-        let mut items = surface();
+        let mut items = surface(cx);
         let shown = rows.len().min(PAGE);
         if shown == 0 {
-            items = items.child(small("没有匹配的词条，试试更短的前缀。").p_4());
+            items = items.child(small(cx, "没有匹配的词条，试试更短的前缀。").p_4());
         }
         for (i, (word, brief)) in rows.iter().take(PAGE).enumerate() {
             let selected = b.expanded == Some(i);
@@ -445,7 +453,7 @@ impl Panel {
                             .child(word.clone()),
                     )
                     .child(
-                        small(details)
+                        small(cx, details)
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -461,13 +469,13 @@ impl Panel {
                     .py_2p5()
                     .gap_2()
                     .cursor_pointer()
-                    .hover(|v| v.bg(rgb(SOFT)))
-                    .when(selected, |v| v.bg(rgb(TINT)))
+                    .hover(move |v| v.bg(rgb(c.soft)))
+                    .when(selected, |v| v.bg(rgb(c.tint)))
                     .child(summary.flex_1().min_w_0())
                     .child(icon(
                         if selected { Glyph::Down } else { Glyph::Right },
                         14.,
-                        MUTED,
+                        c.muted,
                     ))
                     .on_click(cx.listener(move |p, _, _, cx| {
                         if let Some(b) = &mut p.browser {
@@ -491,7 +499,7 @@ impl Panel {
                             "移除词典"
                         },
                         cx,
-                        move |p, _, _| {
+                        move |p, _, cx| {
                             if let Some(b) = &mut p.browser
                                 && !b.confirm
                             {
@@ -502,9 +510,9 @@ impl Panel {
                             match r {
                                 Ok(()) => {
                                     p.browser = None;
-                                    p.notice = "已移除下载的词典".into()
+                                    p.flash("已移除下载的词典", cx)
                                 }
-                                Err(e) => p.notice = e.into(),
+                                Err(e) => p.flash(e, cx),
                             }
                         },
                     ))
@@ -516,7 +524,10 @@ impl Panel {
                     }))
                 })
                 .when(shown > 0, |v| {
-                    v.child(small(format!("{} – {}", b.offset + 1, b.offset + shown)))
+                    v.child(small(
+                        cx,
+                        format!("{} – {}", b.offset + 1, b.offset + shown),
+                    ))
                 })
                 .when(rows.len() > PAGE, |v| {
                     v.child(button("next", "下一页", false, cx, |p, _, _| {

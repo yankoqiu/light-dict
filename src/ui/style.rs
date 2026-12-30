@@ -1,23 +1,16 @@
 use super::*;
 use std::time::Duration;
 
-pub(super) const ACCENT: u32 = 0x1266da;
-pub(super) const INK: u32 = 0x192230;
-pub(super) const MUTED: u32 = 0x657181;
-pub(super) const SOFT: u32 = 0xf3f5f8;
-pub(super) const TINT: u32 = 0xe8f2ff;
-pub(super) const LINE: u32 = 0xe5e9ee;
-pub(super) const PAPER: u32 = 0xffffff;
-
 pub(super) fn row() -> Div {
     div().flex().items_center().gap_2()
 }
 pub(super) fn column() -> Div {
     div().flex().flex_col().gap_3()
 }
-pub(super) fn small(s: impl Into<SharedString>) -> Div {
+pub(super) fn small(cx: &App, s: impl Into<SharedString>) -> Div {
+    let c = palette(cx);
     div()
-        .text_color(rgb(MUTED))
+        .text_color(rgb(c.muted))
         .text_size(px(12.))
         .line_height(px(18.))
         .child(s.into())
@@ -28,24 +21,31 @@ pub(super) fn heading(text: &'static str) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
 }
-pub(super) fn rule() -> Div {
-    div().h(px(1.)).flex_shrink_0().w_full().bg(rgb(LINE))
+pub(super) fn rule(cx: &App) -> Div {
+    let c = palette(cx);
+    div().h(px(1.)).flex_shrink_0().w_full().bg(rgb(c.line))
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Glyph {
     Book,
+    Pin,
+    Retry,
     Search,
-    Return,
+    Appearance,
+    Palette,
     Settings,
     Close,
     Back,
     Speaker,
     Copy,
-    Edit,
+    Grip,
     Scan,
+    Selection,
+    Info,
     Clipboard,
-    Pointer,
+    Silent,
+    Check,
     Spark,
     Keyboard,
     Library,
@@ -69,8 +69,15 @@ pub(super) fn icon(g: Glyph, side: f32, color: u32) -> Svg {
         Book => {
             "M12 6C9 3.8 5.5 3.5 2 4.5V19c3.5-1 7-.7 10 1.5 3-2.2 6.5-2.5 10-1.5V4.5C18.5 3.5 15 3.8 12 6Zm0 0v14.5M5.5 8c1 0 2.5.2 3.3.7M5.5 11.5c1 0 2.5.2 3.3.7"
         }
+        Pin => "M7 3h10M8 3l1 8-3 3v1h12v-1l-3-3 1-8M12 15v6",
+        Retry => "M4 10a8.25 8.25 0 1 1 1.3 7M4 4v6h6",
         Search => "M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M15.5 15.5 21 21",
-        Return => "M20 5v7a2 2 0 0 1-2 2H4m5-5-5 5 5 5",
+        Appearance => {
+            "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 3v18m0-15 4 1m-4 2 6 1m-6 2 6 1m-6 2 5 1m-5 2 2 .5"
+        }
+        Palette => {
+            "M12 3a9 9 0 1 0 0 18c2.5 0 1-2.6 1-3.8 0-1.5 1-2.2 2.5-2.2H17a4 4 0 0 0 4-4c0-4.5-4.5-8-9-8ZM7 12h.5m1.5-4h.5m4-1h.5m2 3h.5"
+        }
         Settings => {
             "M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0"
         }
@@ -80,12 +87,15 @@ pub(super) fn icon(g: Glyph, side: f32, color: u32) -> Svg {
         Copy => {
             "M9 8h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"
         }
-        Edit => "M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1Zm10-10 4 4",
+        Grip => "M6 9h.35m5.65 0h.35m5.65 0h.35M6 15h.35m5.65 0h.35m5.65 0h.35",
+        Info => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.2",
+        Selection => "M9 4h6M9 20h6M12 4v16M8 7H4v10h4m8-10h4v10h-4",
         Scan => "M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3m0 8v3q0 2-2 2h-3M8 21H5q-2 0-2-2v-3m1-4h16",
         Clipboard => {
             "M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9ZM8 12h8m-8 4h5"
         }
-        Pointer => "M4 3l16 8-7 2 5 6-2 2-5-6-4 6Z",
+        Check => "M4 12l5 5L20 6",
+        Silent => "M3 9h4l5-4v14l-5-4H3ZM16 10l5 5m0-5-5 5",
         Spark => "M10 4c1 6 2 8 8 9-6 1-7 3-8 9-1-6-2-8-8-9 6-1 7-3 8-9Zm9-2v6m-3-3h6",
         Keyboard => {
             "M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 4h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M9 15h6"
@@ -108,6 +118,7 @@ pub(super) fn button(
     cx: &Context<Panel>,
     action: impl Fn(&mut Panel, &mut Window, &mut Context<Panel>) + 'static,
 ) -> Stateful<Div> {
+    let c = palette(cx);
     row()
         .id(id)
         .cursor_pointer()
@@ -117,9 +128,9 @@ pub(super) fn button(
         .h(px(30.))
         .text_size(px(13.))
         .whitespace_nowrap()
-        .bg(rgb(if active { ACCENT } else { SOFT }))
-        .text_color(rgb(if active { PAPER } else { 0x53576a }))
-        .hover(move |s| s.bg(rgb(if active { 0x0759be } else { 0xe8eaf2 })))
+        .bg(rgb(if active { c.button } else { c.soft }))
+        .text_color(rgb(if active { 0xffffff } else { c.text }))
+        .hover(move |s| s.bg(rgb(if active { c.pressed } else { c.hover })))
         .child(text.into())
         .on_click(cx.listener(move |this, _, w, cx| {
             action(this, w, cx);
@@ -133,12 +144,12 @@ pub(super) fn tool(
     cx: &Context<Panel>,
     action: impl Fn(&mut Panel, &mut Window, &mut Context<Panel>) + 'static,
 ) -> Stateful<Div> {
+    let c = palette(cx);
     let tip = match g {
         Glyph::Settings => "设置",
         Glyph::Library => "我的词典",
         Glyph::Close => "关闭",
         Glyph::Back => "返回",
-        Glyph::Edit => "编辑原文",
         Glyph::Copy => "复制原文",
         _ => label,
     };
@@ -154,16 +165,17 @@ pub(super) fn tool(
         .px_2()
         .h(px(30.))
         .text_size(px(12.))
-        .text_color(rgb(0x405368))
-        .hover(|s| s.bg(rgb(SOFT)).text_color(rgb(INK)))
-        .child(icon(g, if label.is_empty() { 18. } else { 15. }, 0x536377))
+        .text_color(rgb(c.text))
+        .hover(move |s| s.bg(rgb(c.soft)).text_color(rgb(c.ink)))
+        .child(icon(g, if label.is_empty() { 18. } else { 15. }, c.icon))
         .when(!label.is_empty(), |s| s.child(label))
         .on_click(cx.listener(move |p, _, w, cx| {
             action(p, w, cx);
             cx.notify()
         }))
 }
-pub(super) fn keycaps(chord: &str) -> Div {
+pub(super) fn keycaps(cx: &App, chord: &str) -> Div {
+    let c = palette(cx);
     row()
         .gap_1()
         .children(chord.split('+').filter(|s| !s.is_empty()).map(|k| {
@@ -180,10 +192,10 @@ pub(super) fn keycaps(chord: &str) -> Div {
                 .h(px(23.))
                 .px_1p5()
                 .rounded(px(5.))
-                .bg(rgb(0xf8f9fb))
+                .bg(rgb(c.soft))
                 .border_1()
-                .border_color(rgb(0xe1e3eb))
-                .text_color(rgb(0x565b70))
+                .border_color(rgb(c.line))
+                .text_color(rgb(c.text))
                 .text_size(px(12.))
                 .child(name.to_owned())
         }))
@@ -199,55 +211,35 @@ pub(super) fn appear(view: Div, id: impl Into<ElementId>, on: bool) -> AnyElemen
     )
     .into_any_element()
 }
-pub(super) fn segment(
-    id: &'static str,
-    label: &'static str,
-    selected: bool,
-    cx: &Context<Panel>,
-    action: impl Fn(&mut Panel, &mut Window, &mut Context<Panel>) + 'static,
-) -> Stateful<Div> {
-    row()
-        .justify_center()
-        .id(id)
-        .cursor_pointer()
-        .rounded(px(6.))
-        .px_3()
-        .h(px(27.))
-        .text_size(px(13.))
-        .whitespace_nowrap()
-        .text_color(rgb(if selected { INK } else { MUTED }))
-        .when(selected, |s| {
-            s.bg(rgb(PAPER)).shadow_sm().font_weight(FontWeight::MEDIUM)
-        })
-        .hover(|s| s.text_color(rgb(ACCENT)))
-        .child(label)
-        .on_click(cx.listener(move |p, _, w, cx| action(p, w, cx)))
+pub(super) fn logo(height: f32) -> impl IntoElement {
+    static WING: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../assets/wing.png").to_vec(),
+        ))
+    });
+    img(WING.clone())
+        .w(px(height * 0.87))
+        .h(px(height))
+        .flex_shrink_0()
 }
+
 pub(super) fn brand() -> Div {
-    row()
-        .gap_2p5()
-        .child(
-            row()
-                .justify_center()
-                .size(px(30.))
-                .rounded(px(9.))
-                .bg(rgb(ACCENT))
-                .child(icon(Glyph::Book, 21., PAPER)),
-        )
-        .child(
-            div()
-                .text_size(px(17.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("轻词"),
-        )
+    row().gap_2p5().child(logo(27.)).child(
+        div()
+            .text_size(px(17.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("轻词"),
+    )
 }
-pub(super) fn surface() -> Div {
+pub(super) fn surface(cx: &App) -> Div {
+    let c = palette(cx);
     column()
         .gap_0()
         .rounded(px(14.))
         .border_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(PAPER))
+        .border_color(rgb(c.line))
+        .bg(rgb(c.paper))
         .p(px(6.))
 }
 pub(super) fn toggle(
@@ -256,6 +248,7 @@ pub(super) fn toggle(
     cx: &Context<Panel>,
     action: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
 ) -> Stateful<Div> {
+    let c = palette(cx);
     row()
         .id(id)
         .w(px(38.))
@@ -264,14 +257,14 @@ pub(super) fn toggle(
         .rounded_full()
         .p(px(2.))
         .cursor_pointer()
-        .bg(rgb(if on { ACCENT } else { 0xc5cbd4 }))
+        .bg(rgb(if on { c.button } else { c.track }))
         .when(on, |s| s.justify_end())
         .child(
             div()
                 .size(px(19.))
                 .rounded_full()
                 .shadow_sm()
-                .bg(rgb(PAPER)),
+                .bg(rgb(0xffffff)),
         )
         .on_click(cx.listener(move |p, _, _, cx| {
             action(p, cx);
@@ -279,14 +272,39 @@ pub(super) fn toggle(
         }))
 }
 pub(super) fn link(
+    cx: &App,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     url: &'static str,
 ) -> Stateful<Div> {
-    small(label)
+    let c = palette(cx);
+    small(cx, label)
         .id(id)
         .cursor_pointer()
-        .text_color(rgb(ACCENT))
+        .text_color(rgb(c.accent))
         .hover(|s| s.underline())
         .on_click(move |_, _, cx| cx.open_url(url))
+}
+pub(super) fn action(
+    id: impl Into<ElementId>,
+    glyph: Glyph,
+    hint: &'static str,
+    cx: &Context<Panel>,
+    run: impl Fn(&mut Panel, &mut Window, &mut Context<Panel>) + 'static,
+) -> Stateful<Div> {
+    let c = palette(cx);
+    row()
+        .id(id)
+        .justify_center()
+        .size(px(28.))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .rounded(px(8.))
+        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(hint).build(w, cx))
+        .hover(move |s| s.bg(rgb(c.tint)))
+        .child(icon(glyph, 17., c.icon))
+        .on_click(cx.listener(move |p, _, w, cx| {
+            run(p, w, cx);
+            cx.notify()
+        }))
 }

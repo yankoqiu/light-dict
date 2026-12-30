@@ -3736,20 +3736,23 @@ dependencies = [
 
 [[package]]
 name = "light-dict"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "chrono",
  "csv",
  "directories",
+ "embed-resource",
  "global-hotkey",
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "image",
  "keyring",
  "md5",
  "raw-window-handle",
  "reqwest",
+ "resvg",
  "rusqlite",
  "serde",
  "serde_json",

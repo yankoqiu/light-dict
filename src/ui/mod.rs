@@ -1,9 +1,12 @@
 mod card;
+mod reader;
 mod results;
 mod search;
 mod settings;
 mod shelf;
 mod style;
+mod theme;
+use theme::palette;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     General,
@@ -33,7 +36,7 @@ use light_dict::{
     dictionary::Entry,
     platform::native,
     query::{self, Route},
-    settings::Settings,
+    settings::{Appearance, Settings},
     speech::Accent,
     translator::{Action, Direction, Jobs, Request, Source},
 };
@@ -41,11 +44,17 @@ use settings::Editor;
 use std::sync::Arc;
 use style::*;
 
-pub(crate) fn search_size(results: bool) -> Size<Pixels> {
-    size(px(560.), px(if results { 420. } else { 244. }))
+const HEAD: f32 = 44.;
+const FOOT: f32 = 46.;
+const SEARCH_MIN_HEIGHT: f32 = 140.;
+
+pub(crate) fn search_size() -> Size<Pixels> {
+    size(px(560.), px(SEARCH_MIN_HEIGHT))
 }
 enum Update {
     Lookup(u64, Result<Route>),
+    Models(u64, Result<Vec<String>>),
+    Word(u64, Result<Route>),
     Delta(u64, String),
     Finish(u64, Action, Result<String>),
     Voices(Vec<Accent>),
@@ -60,12 +69,20 @@ pub struct Panel {
     editor: Option<Editor>,
     return_size: Option<Size<Pixels>>,
     source: Source,
+    point: Option<light_dict::pick::Point>,
+    measured: std::rc::Rc<std::cell::Cell<(i32, usize)>>,
+    reader: reader::Reader,
+    floating: bool,
+    selected: usize,
+    expanded: bool,
+    pub(crate) direction_open: bool,
     input: Entity<TextareaState>,
     context: Entity<InputState>,
     original: String,
     pub(crate) entries: Vec<Entry>,
     direction: Option<Direction>,
     notice: String,
+    notice_id: usize,
     voices: Vec<Accent>,
     translation: String,
     analysis: String,
@@ -87,7 +104,7 @@ impl Panel {
         let (updates, rx) = async_channel::bounded(64);
         let input = cx.new(|cx| {
             TextareaState::new(w, cx)
-                .auto_grow(1, 5)
+                .auto_grow(1, 9)
                 .submit_on_enter(true)
                 .placeholder("输入单词、短语或句子")
                 .default_value(launch.text.clone())
@@ -96,7 +113,10 @@ impl Panel {
             cx.new(|cx| InputState::new(w, cx).placeholder("请填写并核对含目标词的一句话"));
 
         let settings = if services.preview {
-            Ok(Settings::default())
+            Ok(Settings {
+                appearance: Appearance::Light,
+                ..Settings::default()
+            })
         } else {
             light_dict::data_dir().and_then(|d| Settings::load(&d))
         };
@@ -105,13 +125,24 @@ impl Panel {
             notice = e.into()
         }
         let config = settings.unwrap_or_default();
+        theme::apply(&config, w, cx);
+        cx.observe_window_appearance(w, |p, w, cx| {
+            if p.config.appearance == Appearance::System {
+                theme::apply(&p.config, w, cx);
+                cx.notify();
+            }
+        })
+        .detach();
         let editor = launch.settings.then(|| Editor::new(&config, w, cx));
-        cx.subscribe_in(&input, w, |this, field, event: &InputEvent, w, cx| {
+        cx.subscribe_in(&input, w, |this, field, event: &InputEvent, _, cx| {
             match event {
                 InputEvent::PressEnter { shift: false, .. } if !field.read(cx).is_composing() => {
-                    this.search_text(field.read(cx).value().to_string(), w)
+                    this.search_text(field.read(cx).value().to_string())
                 }
-                InputEvent::Change if field.read(cx).value().as_ref() != this.original => {
+                InputEvent::Change
+                    if this.original.is_empty()
+                        || field.read(cx).value().as_ref() != this.original =>
+                {
                     this.reset();
                     this.original.clear();
                 }
@@ -120,20 +151,21 @@ impl Panel {
             cx.notify();
         })
         .detach();
+        cx.observe_window_activation(w, |this, w, cx| {
+            this.activation_changed(w.is_window_active(), w, cx);
+        })
+        .detach();
+        cx.observe_window_visibility(w, |this, _, w, cx| {
+            this.sync_escape(w.is_window_active(), w, cx)
+        })
+        .detach();
+        if !services.preview {
+            w.on_window_should_close(cx, |_, cx| {
+                crate::app::background_escape(cx, false);
+                true
+            });
+        }
         if launch.point.is_none() {
-            cx.observe_window_activation(w, |this, w, cx| {
-                if w.is_window_active() {
-                    return;
-                }
-                if let Some(ed) = &this.editor {
-                    ed.protect_key(w, cx);
-                    this.cancel_recording(cx);
-                } else {
-                    this.jobs.cancel();
-                    w.remove_window()
-                }
-            })
-            .detach();
             if let Some(ed) = &editor {
                 w.focus(&ed.focus, cx);
             } else {
@@ -145,7 +177,7 @@ impl Panel {
                 if cx
                     .update(|_, cx| {
                         weak.update(cx, |this, cx| {
-                            this.receive(msg);
+                            this.receive(msg, cx);
                             cx.notify()
                         })
                     })
@@ -165,12 +197,20 @@ impl Panel {
             editor,
             return_size: None,
             source: launch.source,
+            point: launch.point,
+            measured: Default::default(),
+            reader: Default::default(),
+            floating: true,
+            selected: 0,
+            expanded: false,
+            direction_open: false,
             input,
             context,
             original: String::new(),
             entries: vec![],
             direction: None,
             notice,
+            notice_id: 0,
             voices: vec![],
             translation: String::new(),
             analysis: String::new(),
@@ -194,15 +234,45 @@ impl Panel {
             if !notice.is_empty() {
                 this.notice = notice;
             }
-            this.focus = launch.context;
         }
         this
     }
-    pub(crate) fn show_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.source == Source::Pick {
-            self.send(Command::Settings);
-            return;
+    pub(crate) fn activation_changed(
+        &mut self,
+        active: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if active {
+            // After the first interaction the user controls the position.
+            if self.point.take().is_some() && self.editor.is_none() {
+                self.input.update(cx, |s, cx| s.focus(w, cx));
+            }
+        } else {
+            self.reader.clear_hover();
+            if let Some(ed) = &self.editor {
+                ed.protect_key(w, cx);
+                self.cancel_recording(cx);
+            }
         }
+        self.sync_escape(active, w, cx);
+        cx.notify();
+    }
+    fn sync_escape(&self, active: bool, w: &Window, cx: &App) {
+        if !self.services.preview {
+            crate::app::background_escape(
+                cx,
+                self.editor.is_none() && self.floating && !active && w.is_visible(),
+            );
+        }
+    }
+    fn apply_floating(&self, w: &Window, cx: &App) {
+        if !self.services.preview {
+            native::set_floating(w, self.floating && self.editor.is_none());
+            self.sync_escape(w.is_window_active(), w, cx)
+        }
+    }
+    pub(crate) fn show_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.stop_request();
         self.notice.clear();
         let current = w.viewport_size();
@@ -220,6 +290,7 @@ impl Panel {
         let e = Editor::new(&self.config, w, cx);
         w.focus(&e.focus, cx);
         self.editor = Some(e);
+        self.apply_floating(w, cx);
         cx.notify();
     }
     pub(crate) fn back_to_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -235,7 +306,10 @@ impl Panel {
             && let Ok(route) = self.services.lookup(&self.original, self.source)
         {
             match route {
-                Route::Found(entries) => self.entries = entries,
+                Route::Found(entries) => {
+                    self.selected = self.selected.min(entries.len() - 1);
+                    self.entries = entries;
+                }
                 _ if !self.entries.is_empty() => {
                     self.entries.clear();
                     self.notice = "已启用的词典中没有这个词".into()
@@ -243,13 +317,11 @@ impl Panel {
                 _ => {}
             }
         }
-        let previous = self
-            .return_size
-            .take()
-            .unwrap_or_else(|| search_size(false));
+        let previous = self.return_size.take().unwrap_or_else(search_size);
         if previous != w.viewport_size() {
             w.resize(previous);
         }
+        self.apply_floating(w, cx);
         self.input.update(cx, |v, cx| v.focus(w, cx));
         cx.notify();
     }
@@ -264,21 +336,27 @@ impl Panel {
     fn reset(&mut self) {
         self.stop_request();
         self.entries.clear();
+        self.selected = 0;
+        self.expanded = false;
+        self.reader.reset();
         self.translation.clear();
         self.analysis.clear();
         self.focus = None;
         self.notice.clear();
     }
-    fn search_text(&mut self, text: String, w: &mut Window) {
-        if w.viewport_size().height <= search_size(false).height + px(8.) && !text.trim().is_empty()
+    fn search_text(&mut self, text: String) {
+        if self.reader.active
+            && text == self.original
+            && (self.busy || !self.translation.is_empty())
         {
-            expand(w, size(w.viewport_size().width, search_size(true).height));
+            return;
         }
         self.submit(text, Source::Input);
     }
     fn submit(&mut self, text: String, source: Source) {
         self.transition += 1;
         self.reset();
+        self.source = source;
         self.original = text.clone();
         if let Err(e) = query::check_text(&text) {
             self.notice = e.into();
@@ -290,25 +368,37 @@ impl Panel {
         let tx = self.updates.clone();
         std::thread::spawn(move || {
             let result = services.lookup(&text, source);
-            let voice = matches!(result, Ok(Route::Found(_)));
+            let voice = matches!(result, Ok(Route::Found(_) | Route::Translate(_)));
             let _ = tx.send_blocking(Update::Lookup(id, result));
             if voice {
                 let _ = tx.send_blocking(Update::Voices(native::voices()));
             }
         });
     }
-    fn receive(&mut self, msg: Update) {
+    fn receive(&mut self, msg: Update, cx: &mut Context<Self>) {
         match msg {
             Update::Voices(v) => self.voices = v,
+            Update::Models(id, result) => self.models_received(id, result, cx),
+            Update::Word(id, result) => self.reader.receive(id, result),
+            Update::Alert(e) if self.editor.is_some() => self.flash(e, cx),
             Update::Alert(e) => self.notice = e.into(),
             Update::Lookup(id, result) if self.jobs.current(id) => {
                 self.jobs.cancel();
                 self.busy = false;
                 match result {
                     Err(e) => self.notice = e.into(),
-                    Ok(Route::Found(entries)) => self.entries = entries,
+                    Ok(Route::Found(entries)) => {
+                        self.reader.reset();
+                        self.entries = entries;
+                    }
                     Ok(Route::Manual) => {
-                        self.notice = "本地未收录，可修改原文或手动选择翻译。".into()
+                        self.reader.reset();
+                        self.notice = if self.source == Source::Pick {
+                            "本地未收录，可编辑后重新查询。"
+                        } else {
+                            "本地未收录，可修改原文或手动选择翻译。"
+                        }
+                        .into()
                     }
                     Ok(Route::Translate(_)) => self.request(Action::Translate),
                 }
@@ -319,7 +409,8 @@ impl Panel {
                 self.busy = false;
                 self.jobs.cancel();
                 match r {
-                    Ok(_) if self.editor.is_some() => self.notice = "连接成功".into(),
+                    Ok(_) if self.editor.is_some() => self.flash("连接成功", cx),
+                    Err(e) if self.editor.is_some() => self.flash(e, cx),
                     Ok(text) if action == Action::Translate => self.translation = text,
                     Ok(text) => self.analysis = text,
                     Err(e) => {
@@ -334,6 +425,9 @@ impl Panel {
         }
     }
     fn request(&mut self, action: Action) {
+        if action == Action::Translate {
+            self.open_reader();
+        }
         if self.streaming {
             self.translation.clear();
             self.streaming = false;
@@ -389,14 +483,27 @@ impl Panel {
     fn send(&self, cmd: Command) {
         let _ = self.tx.try_send(cmd);
     }
-    fn copy(&mut self, text: String, cx: &mut App) {
+    fn copy(&mut self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.notice = "已复制".into();
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1350))
+                .await;
+            let _ = weak.update(cx, |p, cx| {
+                if p.notice == "已复制" {
+                    p.notice.clear();
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
     }
 }
 impl Panel {
     fn navigate(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(cx);
+        self.close_models(cx);
         self.notice.clear();
         if self.page != page {
             self.stop_request();
@@ -411,7 +518,17 @@ impl Panel {
         }
         cx.notify();
     }
+    fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Library {
+            self.send(Command::Close);
+        } else {
+            self.go_up(w, cx)
+        }
+    }
     fn go_up(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.dismiss_word(cx) {
+            return;
+        }
         self.notice.clear();
         if self.page == Page::Library && self.browser.take().is_some() {
             if let Some(ed) = &self.editor {
@@ -430,12 +547,13 @@ impl Panel {
         cx.notify();
     }
     fn preferences(&self, e: &Editor, narrow: bool, cx: &Context<Self>) -> Div {
+        let c = palette(cx);
         let sidebar = column()
             .w(px(if narrow { 60. } else { 166. }))
             .h_full()
             .flex_shrink_0()
             .gap_1()
-            .bg(rgb(0xf3f5f8))
+            .bg(rgb(c.sidebar))
             .px_3()
             .py_5()
             .child(
@@ -443,9 +561,10 @@ impl Panel {
                     .h(px(34.))
                     .px_1()
                     .mb_5()
+                    .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
                     .when(!narrow, |v| v.child(brand()))
-                    .when(narrow, |v| v.child(icon(Glyph::Book, 23., ACCENT))),
+                    .when(narrow, |v| v.child(logo(26.))),
             )
             .children(
                 [
@@ -456,7 +575,7 @@ impl Panel {
                 ]
                 .map(|(dest, g, label)| {
                     let selected = dest == Some(self.page);
-                    let color = if selected { ACCENT } else { 0x415267 };
+                    let color = if selected { c.accent } else { c.text };
                     row()
                         .id(label)
                         .cursor_pointer()
@@ -466,9 +585,9 @@ impl Panel {
                         .h(px(40.))
                         .text_color(rgb(color))
                         .when(selected, |s| {
-                            s.bg(rgb(0xdfeaff)).font_weight(FontWeight::SEMIBOLD)
+                            s.bg(rgb(c.tint)).font_weight(FontWeight::SEMIBOLD)
                         })
-                        .when(!selected, |s| s.hover(|v| v.bg(rgb(0xe7ebf1))))
+                        .when(!selected, |s| s.hover(move |v| v.bg(rgb(c.hover))))
                         .child(icon(g, 19., color))
                         .when(!narrow, |s| s.child(label))
                         .when(narrow, |v| {
@@ -488,6 +607,7 @@ impl Panel {
             .child(
                 div()
                     .flex_1()
+                    .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             );
         let (title, subview, content, id) = match self.page {
@@ -520,17 +640,19 @@ impl Panel {
                 },
             ),
         };
+        let exit_on_escape = self.page == Page::Library || (!subview && self.return_size.is_none());
         let header = row()
             .h(px(64.))
             .flex_shrink_0()
             .gap_2()
-            .when(subview, |v| {
+            .when(subview || self.return_size.is_some(), |v| {
                 v.child(tool("up", Glyph::Back, "", cx, Panel::go_up))
             })
             .child(
                 row()
                     .h_full()
                     .flex_1()
+                    .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
                     .child(
                         div()
@@ -539,20 +661,21 @@ impl Panel {
                             .child(title),
                     ),
             )
-            .when(self.busy, |s| s.child(small("正在测试…")))
-            .child(tool("close", Glyph::Close, "", cx, |p, _, _| {
-                p.send(Command::Close)
-            }));
+            .when(self.busy, |s| s.child(small(cx, "正在测试…")))
+            .when(exit_on_escape, |v| v.child(self.escape_key("退出", cx)))
+            .when(!exit_on_escape, |v| {
+                v.child(tool("close", Glyph::Close, "", cx, |p, _, _| {
+                    p.send(Command::Close)
+                }))
+            });
         let main = column()
+            .relative()
             .gap_0()
             .flex_1()
             .min_w_0()
             .h_full()
             .px(px(if narrow { 14. } else { 26. }))
             .child(header)
-            .when(!self.notice.is_empty(), |s| {
-                s.child(self.notice_view().mb_3())
-            })
             .child(
                 div()
                     .id(id)
@@ -567,120 +690,172 @@ impl Panel {
             )
             .when(self.page == Page::Services && e.form_open, |s| {
                 s.child(e.form_actions(&self.config, cx))
-            });
+            })
+            .when(!self.notice.is_empty(), |s| s.child(self.notice_view(cx)));
         row().gap_0().size_full().child(sidebar).child(main)
     }
-    fn notice_view(&self) -> Div {
-        div()
-            .rounded_lg()
+    #[cfg(feature = "visual-tests")]
+    pub(crate) fn preview_notice(&mut self, cx: &mut Context<Self>) {
+        self.flash("快捷键已被占用，请换一个组合", cx);
+    }
+
+    fn flash(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.notice_id += 1;
+        self.notice = message.to_owned();
+        cx.notify();
+        if message.is_empty() {
+            return;
+        }
+        let id = self.notice_id;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(2800))
+                .await;
+            let _ = weak.update(cx, |p, cx| {
+                if p.editor.is_some() && p.notice_id == id {
+                    p.notice.clear();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn notice_view(&self, cx: &Context<Self>) -> Div {
+        let c = palette(cx);
+        let toast = row()
+            .id("dismiss-notice")
+            .occlude()
+            .max_w_full()
+            .gap_2()
             .px_3()
             .py_2()
-            .bg(rgb(TINT))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(c.line))
+            .bg(rgb(c.paper))
+            .shadow_md()
             .text_size(px(13.))
-            .text_color(rgb(0x18477f))
-            .child(self.notice.clone())
-    }
-    fn home(&self, cx: &Context<Self>) -> Div {
-        let card = self.source == Source::Pick;
-        let title = row()
-            .h(px(34.))
-            .flex_shrink_0()
-            .gap_1()
-            .child(
-                row()
-                    .h_full()
-                    .flex_1()
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
-                    .child(brand()),
-            )
-            .when(self.busy, |v| v.child(small("处理中…")))
-            .when(card && !self.entries.is_empty(), |v| {
-                v.child(tool("edit", Glyph::Edit, "", cx, |p, _, _| {
-                    p.send(Command::Edit(p.original.clone(), None))
-                }))
-            })
-            .when(!self.entries.is_empty(), |v| {
-                v.child(tool("original", Glyph::Copy, "", cx, |p, _, cx| {
-                    p.copy(p.original.clone(), cx)
-                }))
-            })
-            .child(tool(
-                "library",
-                Glyph::Library,
-                if card { "" } else { "词典" },
-                cx,
-                Panel::show_library,
+            .text_color(rgb(c.text))
+            .child(icon(Glyph::Info, 16., c.accent))
+            .child(div().min_w_0().child(self.notice.clone()))
+            .child(icon(Glyph::Close, 14., c.muted))
+            .cursor_pointer()
+            .on_click(cx.listener(|p, _, _, cx| {
+                p.notice.clear();
+                cx.notify()
+            }));
+        // This layer is independent of the scroll view and the action bar.
+        row()
+            .absolute()
+            .top(px(54.))
+            .left_0()
+            .right_0()
+            .px_4()
+            .justify_center()
+            .child(appear(
+                div().child(toast),
+                ("notice", self.notice_id),
+                self.config.motion,
             ))
-            .child(tool("prefs", Glyph::Settings, "", cx, Panel::show_settings))
-            .child(tool("close", Glyph::Close, "", cx, |p, _, _| {
-                p.send(Command::Close)
-            }));
-        let mut body = column().gap_4().pb_1();
-        if !card {
-            body = body.child(self.search(cx));
-        }
-        if !self.original.is_empty() {
-            let mut results = column().gap_3();
-            for (i, e) in self.entries.iter().enumerate() {
-                if i > 0 {
-                    results = results.child(rule());
+    }
+    pub(crate) fn current_entry(&self) -> Option<&Entry> {
+        self.entries.get(self.selected)
+    }
+    fn fitted_body(&self, body: Div, cx: &Context<Self>) -> Stateful<Div> {
+        let panel = cx.entity().downgrade();
+        let generation = self.transition;
+        let height = self.measured.clone();
+        let ready = !self.busy || self.reader.active || !self.entries.is_empty();
+        // With track_scroll GPUI writes the child bounds to the scroll handle.
+        let tracked = self.reader.scroll.clone();
+        div()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .on_children_prepainted(move |bounds, w, _| {
+                let Some(content) = bounds
+                    .first()
+                    .copied()
+                    .or_else(|| tracked.bounds_for_item(0))
+                else {
+                    return;
+                };
+                if !ready {
+                    return;
                 }
-                results = results.child(self.word(i, e, cx));
-            }
-            if !self.entries.is_empty() || !self.busy || !self.translation.is_empty() {
-                if self.entries.is_empty()
-                    || (!card
-                        && (self.focus.is_some()
-                            || !self.analysis.is_empty()
-                            || !self.translation.is_empty()))
+
+                let ideal = (f32::from(content.size.height) + HEAD + FOOT)
+                    .ceil()
+                    .clamp(SEARCH_MIN_HEIGHT, 540.) as i32;
+                let measured = (ideal, generation);
+                if height.replace(measured) == measured
+                    || (f32::from(w.viewport_size().height) - ideal as f32).abs() < 1.5
                 {
-                    results = results.child(self.results(cx))
+                    return;
                 }
-                body = body.child(appear(
-                    results,
-                    ("lookup", self.transition),
-                    self.config.motion,
-                ));
-            }
-        } else if card {
-            body = body.child(button("correct", "手动查词", true, cx, |p, _, _| {
-                p.send(Command::Search)
-            }));
-        }
-        column()
-            .size_full()
-            .gap_4()
-            .px(px(22.))
-            .py(px(16.))
-            .child(title)
-            .when(!self.notice.is_empty(), |s| s.child(self.notice_view()))
-            .child(
-                div()
-                    .id("content-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
+                let panel = panel.clone();
+                w.on_next_frame(move |w, cx| {
+                    let Some(view) = panel.upgrade() else { return };
+                    let p = view.read(cx);
+                    if p.editor.is_some()
+                        || p.transition != generation
+                        || p.measured.get() != measured
+                    {
+                        return;
+                    }
+                    let target = size(w.viewport_size().width, px(ideal as f32));
+                    if let Some(point) = p.point
+                        && !p.services.preview
+                    {
+                        native::resize_card(w, point, target);
+                    } else if target.height > w.viewport_size().height {
+                        expand(w, target);
+                    } else {
+                        w.resize(target);
+                    }
+                });
+                w.request_animation_frame();
+            })
+            .id(("content-scroll", self.transition))
+            .overflow_y_scroll()
+            .child(body)
     }
 }
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = palette(cx);
+        self.sync_input_highlight(cx);
         let content = if let Some(e) = &self.editor {
             self.preferences(e, w.viewport_size().width < px(630.), cx)
         } else {
-            self.home(cx)
+            self.query_view(cx)
         };
         div()
             .size_full()
-            .bg(rgb(PAPER))
-            .text_color(rgb(INK))
+            .bg(rgb(c.paper))
+            .text_color(rgb(c.ink))
             .text_size(px(14.))
             .when_some(self.editor.as_ref(), |v, e| v.track_focus(&e.focus))
             .on_modifiers_changed(
                 cx.listener(|p, e: &ModifiersChangedEvent, _, cx| p.update_held(e.modifiers, cx)),
             )
-            .capture_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
+            .capture_key_down(cx.listener(move |p, e: &KeyDownEvent, w, cx| {
+                if p.model_key(e, w, cx) {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    return;
+                }
+                if p.direction_open || p.color_picker_open(cx) || p.model_menu_open() {
+                    return;
+                }
+                if p.editor.is_none() && p.copy_selection(e, cx) {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    return;
+                }
                 if p.record_key(e, cx) {
                     cx.stop_propagation();
                     w.prevent_default();
@@ -689,9 +864,11 @@ impl Render for Panel {
                 if e.keystroke.key == "escape"
                     && !p.input.read(cx).is_composing()
                     && !p.context.read(cx).is_composing()
+                    && !p.filtering_with_ime(cx)
                     && !p.editor.as_ref().is_some_and(|ed| ed.composing(cx))
                 {
-                    p.go_up(w, cx);
+                    p.escape(w, cx);
+                    w.prevent_default();
                     cx.stop_propagation();
                 }
             }))

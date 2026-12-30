@@ -34,7 +34,12 @@ impl Chord {
         .collect::<Vec<_>>()
         .join("+")
     }
-    pub fn record(self, keys: &[String; 3], index: usize, key: &str) -> crate::Result<[String; 3]> {
+    pub fn record<const N: usize>(
+        self,
+        keys: &[String; N],
+        index: usize,
+        key: &str,
+    ) -> crate::Result<[String; N]> {
         let mut result = keys.clone();
         let slot = result.get_mut(index).ok_or("无效快捷键")?;
         *slot = format!("{}+{}", self.modifiers(), key.to_ascii_uppercase());
@@ -43,9 +48,18 @@ impl Chord {
     }
 }
 
-pub fn validate(keys: &[&str; 3]) -> crate::Result<()> {
+pub fn reserved_copy(key: &str) -> bool {
+    let key = key.trim();
+    key.eq_ignore_ascii_case("Ctrl+C")
+        || (cfg!(target_os = "macos") && key.eq_ignore_ascii_case("Cmd+C"))
+}
+
+pub fn validate(keys: &[&str]) -> crate::Result<()> {
     let mut seen = HashSet::new();
     for key in keys {
+        if reserved_copy(key) {
+            return Err("这是系统复制快捷键，请换一个组合");
+        }
         let lower = key.trim().to_ascii_lowercase();
         let mut parts: Vec<_> = lower.split('+').collect();
         let letter = parts.pop().unwrap_or_default();
@@ -73,10 +87,10 @@ pub fn validate(keys: &[&str; 3]) -> crate::Result<()> {
 }
 
 /// A single edit must keep working bindings and register the edited one.
-/// Startup and restoring defaults require all three registrations.
-pub fn check_bindings(
-    previous: [bool; 3],
-    active: [bool; 3],
+/// Startup and restoring defaults require all registrations.
+pub fn check_bindings<const N: usize>(
+    previous: [bool; N],
+    active: [bool; N],
     edited: Option<usize>,
 ) -> crate::Result<()> {
     for (i, bound) in active.into_iter().enumerate() {

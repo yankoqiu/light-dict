@@ -9,8 +9,10 @@
 - 工具链锁定 Rust 1.101.0，GPUI 和 gpui_platform 均为 0.3.0。GPUI Component 提供输入法和可选文本。使用显式退出模式，系统事件经有界通道进入 GPUI，后台查词复用只读 SQLite 连接。当前按平台选择模块，系统凭据通过 Secrets trait 注入，其余平台函数由适配模块提供。
 - src/app.rs 管理窗口和热键。src/ui/mod.rs 持有视图请求编号，异步回调使用弱引用。src/http.rs 对单个请求选择取消或接收最终结果，AI 流式预览由完整译文替换。上下文由用户手填，当前不额外提取相邻句。
 - Windows 通过 windows、windows-sys 和 SAPI 接入系统。识别进程与主程序共用可执行文件，内部参数为 `--ocr-worker`。Mac 以 build.rs 编译 Objective-C 桥，Vision 在进程内后台线程执行，尚未隔离到 XPC。
-- Settings 的 shortcuts 按搜索、框选、剪贴板排序。Azure 区域与百度 APP ID 使用 appId。limit 包含 monthly、unit（requests、characters 或 tokens）和 max。界面配置次数或字符上限，配置严格 Token 上限时会阻止发送。设置文件和 usage.sqlite 放在 LightDict 用户数据目录，密钥放在系统凭据库。
-- 运行 `cargo test --locked --no-default-features --tests` 可只测共享逻辑。桌面验证使用下文完整命令。可选的 `cargo run --locked --features visual-tests -- --smoke-test` 使用 GPUI 渲染固定示例，输出 `target/preview-0.png` 至 `target/preview-10.png`，依次为搜索、点词、常规设置、翻译服务、双口音结果、快捷键录制、单口音结果、词典列表、词条浏览、服务表单和字段校验。模拟按键只发给测试窗口，使用内存配置，不读取桌面画面。
+- Settings 的 shortcuts 按搜索、框选、剪贴板排序。选中查词单独保存为 `selectionShortcut`，兼容已有三项配置。加载时修复占用 Ctrl+C 或 Mac ⌘C 的旧配置，下一次保存时写回。Azure 区域与百度 APP ID 使用 appId。limit 包含 monthly、unit（requests、characters 或 tokens）和 max。界面配置次数或字符上限，配置严格 Token 上限时会阻止发送。设置文件和 usage.sqlite 放在 LightDict 用户数据目录，密钥放在系统凭据库。
+- `src/ui/theme.rs` 根据 settings.json 中的 `appearance`（system、light、dark）和 `themeColor`（24 位 RGB 整数）生成窗口及 GPUI 控件颜色。旧配置自动使用跟随系统和海蓝色。
+- 图标源文件为 `assets/light-dict.svg`。修改后运行 `cargo run --locked --example icons` 重新生成应用图标、托盘像素、窗口标志和 MSIX 资源。Windows 构建将资源号 1 嵌入 EXE，macOS 打包脚本从 PNG 生成 ICNS。
+- 运行 `cargo test --locked --no-default-features --tests` 可只测共享逻辑。桌面验证使用下文完整命令。可选的 `cargo run --locked --features visual-tests -- --smoke-test` 使用 GPUI 渲染固定示例，输出 `target/preview-0.png` 至 `target/preview-42.png`。前 11 张依次为搜索、点词、常规设置、翻译服务、双口音结果、快捷键录制、单口音结果、词典列表、词条浏览、服务表单和字段校验。第 11 至 15 号展示 morning、light、hello、translate 和 saw 的词卡。第 16 至 18 号依次展示未命中、展开释义与切换词条。第 19 至 23 号依次展示短句、长句、多行编辑、悬停高亮和句内查词。第 24 至 27 号依次展示单词 how、短句翻译、直接按键编辑原文和长句输入。第 28 至 30 号展示共用的查词与翻译窗口、悬停时的标题栏和方向菜单。第 31 至 36 号显示深色下的译文、词卡、设置、服务列表、词典和表单。第 37 至 38 号展示主题色切换及自定义选色器。第 39 号检查悬浮提示出现前后下方控件位置不变。第 40 至 42 号用模拟模型列表验证选择、回填和筛选，覆盖方向键、回车、Esc 和鼠标点选。测试会通过右上角设置入口检查跟随系统、深色、滑杆预览和按 Esc 返回。Windows 还会向测试窗口发送 WM_NCHITTEST，检查标题栏空白处能否拖动及按钮是否独立接收点击。测试覆盖 Esc 按键与鼠标点击退出、可编辑原文的悬停高亮和 Alt 点词，以及未改动原文时按 Enter 保留译文。原文与译文使用固定样例，不调用翻译服务。设置环境变量 `LIGHTDICT_PREVIEW_DB` 为已导入的 ECDICT 数据库路径（如 `target/release/dict.sqlite`），即可用实际词典只读渲染第 11 至 14 号预览、第 24 号查词预览和句内查词。模拟按键只发给测试窗口，使用内存配置，不读取桌面画面。
 - `cargo test --locked --no-default-features --test catalog -- --ignored --nocapture` 会联网下载五部公开词典，在临时目录导入、查询并重新打开。约需下载 94 MB，默认测试不会执行。下载清单和校验值在 `src/catalog.rs`，数据来源见[词典说明](../data/SOURCES.md)。
 
 ## 1. 开发环境与进程
@@ -34,7 +36,7 @@
 | data/、tests/fixtures/、packaging/ | 词库及来源声明、自制测试数据、双端打包配置。不得放入个人密钥 |
 
 1. 启动 GPUI 事件循环后注册托盘或菜单栏与系统快捷键。应用状态持有注册对象的生命周期。区分系统级快捷键和仅在窗口内有效的 GPUI 动作。
-2. 词卡和搜索框采用不同激活策略。词卡显示时不抢焦点，搜索框主动聚焦并支持输入法组字。原型阶段检查 GPUI 窗口选项和原生句柄能否满足要求，必要时在平台模块补充非激活窗口行为，禁止模拟点击恢复焦点。
+2. 点词和手动查词共用界面。点词时窗口初次显示不抢焦点，手动查询时输入框主动聚焦并支持输入法组字。原型阶段检查 GPUI 窗口选项和原生句柄能否满足要求，必要时在平台模块补充非激活窗口行为，禁止模拟点击恢复焦点。
 3. 后台只发送纯数据。主线程按请求编号合并增量，更新对应实体并通知重绘。只持有视图弱引用，窗口销毁后丢弃回调。静止时不请求下一帧。
 4. 关闭最后一个窗口时释放视图、纹理和订阅，应用继续响应托盘与全局快捷键。退出时注销热键和鼠标事件，取消后台工作，再退出事件循环。
 
@@ -47,6 +49,7 @@
 | Desktop | Win32 托盘、全局热键、GPUI 窗口激活策略 | AppKit 菜单栏、全局热键、GPUI 窗口激活策略 |
 | TextPicker | UI Automation、物理像素坐标 | Accessibility API 读取被点击的词，授权后用事件拦截处理 Option+单击 |
 | Capture / Ocr | 本地选区位图与 Windows OCR | [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos) 按需取帧与 [Vision](https://developer.apple.com/documentation/vision/vnrecognizetextrequest) 识别。用按需启动的 XPC 服务隔离识别开销，结束时释放图像和请求，测量实际回收时间 |
+| Selection | [UI Automation GetSelection](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationtextpattern-getselection)，只读取焦点元素的单个选区 | [kAXSelectedTextAttribute](https://developer.apple.com/documentation/applicationservices/kaxselectedtextattribute)，读取前台应用当前选区 |
 | Clipboard | CF_UNICODETEXT | NSPasteboard.general 按快捷键读取一次 .string，不轮询 changeCount |
 | Speech | 按 en-US / en-GB 选择系统语音 | AVSpeechSynthesizer 按[语音地区](https://developer.apple.com/documentation/avfaudio/avspeechsynthesisvoice/language)匹配 |
 | Secrets | 凭据管理器 | [Keychain](https://developer.apple.com/documentation/security/keychains) |
@@ -61,6 +64,7 @@
 | --- | --- | --- |
 | Pick | Alt+左键 / Option+单击 | 优先通过系统辅助功能 读点击位置的词。超时或无词框时 OCR 局部区域，转回屏幕物理坐标命中。默认只查单词 |
 | Input | Alt+Q / ⌃⇧Q 后回车 | 仅读取输入框。输入法组字确认时不误提交 |
+| Selection | Alt+Shift+Q / ⌃⇧S | 触发时记录前台应用，在后台读取选区。焦点变化、空选区、超长文本或不支持时不回退到剪贴板 |
 | Clipboard | Alt+C / ⌃⇧C 或用户改绑键按下沿 | read_text_once() 按平台读取一次纯文本后立即释放资源。禁止监听、模拟复制或读上次缓存 |
 | Region | Alt+A / ⌃⇧A 后框选完成 | 仅裁剪区域交给本地 OCR。保留可编辑原文，提交更正会产生新请求 |
 
@@ -71,7 +75,7 @@
 ```rust
 use tokio::sync::{mpsc, watch};
 
-pub enum Source { Pick, Input, Clipboard, Region }
+pub enum Source { Pick, Input, Clipboard, Region, Selection }
 pub enum Action { Translate, WordSense, Explain }
 pub enum Direction { EnZh, ZhEn }
 pub struct Request {
@@ -94,7 +98,7 @@ pub trait Provider: Send + Sync {
 
 start 在运行时内调度任务并立即返回。取消标志初值 false。调度器统一收口取消、通道关闭和正常结束，错误只传脱敏信息。取消时停止读取响应并释放连接资源。
 
-每次提交分配新 id，保存不可变的服务配置快照。Esc、点击外部、发起新查询或改换服务时先令旧 id 失效，随后请求停止并取消底层 I/O。只显示当前 id 的 Delta。Done 携带最终完整结果，替换预览，不能二次追加。每次调用只能产生一个终态，迟到事件直接丢弃。关闭应用先停止并回收后台任务，再销毁 UI。
+每次提交分配新 id，保存不可变的服务配置快照。关闭窗口、发起新查询或改换服务时先令旧 id 失效，随后请求停止并取消底层 I/O。只显示当前 id 的 Delta。Done 携带最终完整结果，替换预览，不能二次追加。每次调用只能产生一个终态，迟到事件直接丢弃。点击窗口外保留原查询和进行中的翻译。句内查词直接按排版后的 UTF-8 偏移取词，使用独立序号丢弃迟到的离线查词结果。关闭应用先停止并回收后台任务，再销毁 UI。
 
 ## 3. 词库、口音和降级
 
@@ -152,7 +156,9 @@ Windows 设置保存在 %LOCALAPPDATA% 下应用专属目录，Mac 使用系统�
 
 ## 6. AI 翻译和学习解析
 
-一个 Chat Completions 适配器处理下列预设。去掉基地址末尾斜线后只追加一次 /chat/completions。使用服务端签发的 Bearer 密钥。仅无鉴权的本机服务可留空。模型名由用户填写，保存前显示最终目标。
+一个 Chat Completions 适配器处理下列预设。去掉基地址末尾斜线后只追加一次 /chat/completions。使用服务端签发的 Bearer 密钥。仅无鉴权的本机服务可留空。模型支持选择或手填，保存前显示最终目标。
+
+仅在用户点击「获取模型」或刷新时请求列表，沿用当前基地址和凭据，GET 同一前缀下的 `/models`，解析 `data[].id` 后去重排序。参见 [DeepSeek](https://api-docs.deepseek.com/api/list-models/)、[Ollama](https://docs.ollama.com/api/openai-compatibility) 和 [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/models) 的兼容接口。获取列表不发送对话、不写入凭据或翻译用量。更换地址或密钥时清空列表，旧地址的凭据不可复用。
 
 | 服务 | 基地址示例 | 说明 |
 | --- | --- | --- |

@@ -13,7 +13,6 @@ static NSPoint flipped(NSPoint p) {
 static void (*emit)(int,int,int,int,int);
 static CFMachPortRef tap;
 static CFRunLoopSourceRef source;
-static __weak NSWindow *card;
 static NSPanel *mask;
 static bool consumed;
 static NSPoint start;
@@ -67,8 +66,13 @@ void ld_select(bool on) {
     mask.contentView = [[LDMask alloc] initWithFrame:mask.contentView.bounds];
     [mask orderFrontRegardless];
 }
+void ld_set_floating(void *view, bool floating) {
+    NSWindow *window = ((__bridge NSView *)view).window;
+    window.hidesOnDeactivate = NO;
+    window.level = floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
+}
 void ld_card(void *view, int x, int y) {
-    card = ((__bridge NSView *)view).window;
+    NSWindow *card = ((__bridge NSView *)view).window;
     if (!card) return;
     NSPoint p = flipped(NSMakePoint(x,y));
     for (NSScreen *screen in NSScreen.screens) {
@@ -81,6 +85,7 @@ void ld_card(void *view, int x, int y) {
             MIN(NSMaxY(r),MAX(top,NSMinY(r)+s.height)))];
         break;
     }
+    card.hidesOnDeactivate = NO;
     card.level = NSFloatingWindowLevel;
     [card orderFrontRegardless];
 }
@@ -96,18 +101,19 @@ static CGEventRef clicked(CGEventTapProxy proxy, CGEventType type, CGEventRef e,
     if (mask || type==kCGEventLeftMouseUp) return e;
     CGPoint p = CGEventGetLocation(e);
     if (type==kCGEventLeftMouseDown && (CGEventGetFlags(e)&kCGEventFlagMaskAlternate)) {
+        NSInteger number = [NSWindow windowNumberAtPoint:flipped(p) belowWindowWithWindowNumber:0];
+        if ([NSApp windowWithWindowNumber:number]) return e;
         consumed = true;
         emit(1,p.x,p.y,0,0);
         return NULL;
     }
-    if (!card || !NSPointInRect(flipped(p),card.frame)) emit(0,0,0,0,0);
     return e;
 }
 static bool enable(void) {
     if (!AXIsProcessTrusted()) return false;
     if (!tap) {
         CGEventMask events = CGEventMaskBit(kCGEventLeftMouseDown) |
-            CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventRightMouseDown);
+            CGEventMaskBit(kCGEventLeftMouseUp);
         tap = CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,kCGEventTapOptionDefault,
                                events,clicked,NULL);
         if (!tap) return false;
@@ -132,6 +138,43 @@ void ld_stop(void) {
     }
     if (tap) { CFMachPortInvalidate(tap); CFRelease(tap); tap = NULL; }
 }
+int ld_selection_target(void) {
+    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+}
+
+char *ld_selected_text(int pid) {
+    @autoreleasepool {
+        if (pid <= 0 || !AXIsProcessTrusted() || ld_selection_target() != pid) return NULL;
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        if (!app) return NULL;
+        AXUIElementSetMessagingTimeout(app, 0.35);
+        CFTypeRef focused = NULL, role = NULL, raw = NULL;
+        AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute, &focused);
+        CFRelease(app);
+        if (!focused || CFGetTypeID(focused) != AXUIElementGetTypeID()) {
+            if (focused) CFRelease(focused);
+            return NULL;
+        }
+        AXUIElementRef element = (AXUIElementRef)focused;
+        AXUIElementSetMessagingTimeout(element, 0.35);
+        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute, &role);
+        if (!role || !CFEqual(role, CFSTR("AXSecureTextField"))) {
+            AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute, &raw);
+        }
+        if (role) CFRelease(role);
+        CFRelease(focused);
+        if (!raw) return NULL;
+        char *text = NULL;
+        if (CFGetTypeID(raw) == CFStringGetTypeID() && ld_selection_target() == pid) {
+            NSString *s = (__bridge NSString *)raw;
+            const char *utf8 = s.length <= 10000 ? s.UTF8String : NULL;
+            if (utf8) text = strdup(utf8);
+        }
+        CFRelease(raw);
+        return text;
+    }
+}
+
 char *ld_read(void) {
     NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
     return s ? strdup(s.UTF8String) : NULL;

@@ -23,3 +23,19 @@ fn only_explicit_press_reads_once_no_cached_fallback() {
         assert!(read_text_once(|| text).is_err());
     }
 }
+
+#[test]
+fn selection_is_explicit_and_cannot_fall_back_to_older_text() {
+    assert_eq!(
+        selected_text(Ok(Some("   selected text\n".into()))).unwrap(),
+        "selected text"
+    );
+    for text in [
+        Ok(None),
+        Ok(Some("  ".into())),
+        Err("unavailable"),
+        Ok(Some("界".repeat(5001))),
+    ] {
+        assert!(selected_text(text).is_err());
+    }
+}

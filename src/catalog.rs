@@ -284,6 +284,7 @@ impl Library {
                     continue;
                 }
                 e.book = v.info.book.name();
+                e.phrase = v.db.related_phrase(&e.word).unwrap_or_default();
                 hits.push(e);
             }
         }

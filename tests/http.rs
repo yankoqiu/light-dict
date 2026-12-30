@@ -142,3 +142,157 @@ async fn redirects_do_not_forward_requests() {
     let usage = ledger.usage(&p.id, None).unwrap();
     assert_eq!((usage.calls, usage.uncertain), (1, 1));
 }
+
+fn model_server(
+    listener: TcpListener,
+    status: &'static str,
+    body: &'static str,
+    key: Option<&'static str>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut req = Vec::new();
+        while !req.windows(4).any(|s| s == b"\r\n\r\n") {
+            let mut buf = [0; 1024];
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0);
+            req.extend_from_slice(&buf[..n]);
+        }
+        let req = String::from_utf8(req).unwrap();
+        assert!(req.starts_with("GET /v1/models "));
+        assert!(req.ends_with("\r\n\r\n"));
+        let auth = req
+            .lines()
+            .find(|l| l.to_lowercase().starts_with("authorization:"));
+        assert_eq!(auth.map(|v| v.split_once(": ").unwrap().1), key);
+        write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+    })
+}
+
+#[test]
+fn model_urls_preserve_base_and_reject_invalid_targets() {
+    let mut p = Profile::preset(Kind::Chat);
+    assert_eq!(p.models_endpoint().unwrap().path(), "/models");
+    for base in [
+        "https://example.org/proxy/v1/",
+        "https://example.org/proxy/v1/chat/completions/",
+    ] {
+        p.base_url = base.into();
+        assert_eq!(
+            p.models_endpoint().unwrap().as_str(),
+            "https://example.org/proxy/v1/models"
+        );
+    }
+    for bad in [
+        "https://example.org/v1?key=test",
+        "http://example.org",
+        "https://u:p@example.org",
+    ] {
+        p.base_url = bad.into();
+        assert!(p.models_endpoint().is_err());
+    }
+    assert!(Profile::preset(Kind::Google).models_endpoint().is_err());
+}
+
+#[tokio::test]
+async fn discover_models_without_saving_or_sending_a_chat() {
+    for (typed, auth) in [("", None), ("  sample-key ", Some("Bearer sample-key"))] {
+        let (mut p, listener) = local();
+        p.model.clear();
+        p.base_url.push_str("/chat/completions");
+        let server = model_server(
+            listener,
+            "200 OK",
+            r#"{"data":[{"id":"b"},{"id":"  a  "},{"id":"b"},{"id":"\n"},{"id":"x\ny"},{"name":"invalid"}]}"#,
+            auth,
+        );
+        let mut jobs = Jobs::default();
+        let (_, rx) = jobs.begin();
+        let items = light_dict::http::list_models(&p, typed, &NoSecrets, rx)
+            .await
+            .unwrap();
+        assert_eq!(items, ["a", "b"]);
+        server.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn model_discovery_can_reuse_the_saved_key_for_the_same_endpoint() {
+    struct ReadOnly(String);
+    impl Secrets for ReadOnly {
+        fn get(&self, account: &str) -> Result<String> {
+            assert_eq!(account, self.0);
+            Ok("stored-key".into())
+        }
+        fn put(&mut self, _: &str, _: &str) -> Result<()> {
+            panic!("model discovery must not change the saved key")
+        }
+        fn delete(&mut self, _: &str) -> Result<()> {
+            panic!("model discovery must not remove the saved key")
+        }
+    }
+
+    let (mut p, listener) = local();
+    let account = format!("{}|{}", p.id, p.endpoint().unwrap());
+    p.credential_ref = Some(account.clone());
+    let server = model_server(
+        listener,
+        "200 OK",
+        r#"{"data":[{"id":"demo"}]}"#,
+        Some("Bearer stored-key"),
+    );
+    let mut jobs = Jobs::default();
+    let (_, rx) = jobs.begin();
+    let items = light_dict::http::list_models(&p, "", &ReadOnly(account), rx)
+        .await
+        .unwrap();
+    assert_eq!(items, ["demo"]);
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn model_discovery_handles_errors_without_disclosing_the_response() {
+    for (code, body) in [
+        ("401 Unauthorized", "secret"),
+        ("302 Found", "secret"),
+        ("404 Not Found", "secret"),
+        ("200 OK", r#"{"data":[]}"#),
+        ("200 OK", "malformed secret"),
+    ] {
+        let (p, listener) = local();
+        let server = model_server(listener, code, body, None);
+        let mut jobs = Jobs::default();
+        let (_, rx) = jobs.begin();
+        let err = light_dict::http::list_models(&p, "", &NoSecrets, rx)
+            .await
+            .unwrap_err();
+        assert!(!err.contains("secret"));
+        server.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn model_discovery_does_not_reuse_a_key_for_a_changed_endpoint() {
+    let (mut p, listener) = local();
+    p.credential_ref = Some(format!("{}|https://other.test/v1/chat/completions", p.id));
+    let mut jobs = Jobs::default();
+    let (_, rx) = jobs.begin();
+    assert!(
+        light_dict::http::list_models(&p, "", &NoSecrets, rx)
+            .await
+            .is_err()
+    );
+    let (_, rx) = jobs.begin();
+    jobs.cancel();
+    assert_eq!(
+        light_dict::http::list_models(&p, "", &NoSecrets, rx)
+            .await
+            .unwrap_err(),
+        "已取消"
+    );
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err());
+}

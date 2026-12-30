@@ -15,7 +15,10 @@ unsafe extern "C" {
     fn ld_authorize() -> bool;
     fn ld_select(on: bool);
     fn ld_card(view: *mut c_void, x: i32, y: i32);
+    fn ld_set_floating(view: *mut c_void, floating: bool);
     fn ld_read() -> *mut c_char;
+    fn ld_selection_target() -> i32;
+    fn ld_selected_text(pid: i32) -> *mut c_char;
     fn ld_free(value: *mut c_char);
     fn ld_voice(word: *const c_char, us: bool) -> bool;
     fn ld_recognize(x: i32, y: i32, w: i32, h: i32, pick: bool) -> *mut c_char;
@@ -56,8 +59,16 @@ pub fn card(window: &gpui::Window, p: Point) {
         unsafe { ld_card(h.ns_view.as_ptr(), p.x, p.y) }
     }
 }
-pub fn forget_card() {
-    unsafe { ld_card(std::ptr::null_mut(), 0, 0) }
+pub fn resize_card(w: &mut gpui::Window, p: Point, size: gpui::Size<gpui::Pixels>) {
+    w.resize(size);
+    w.on_next_frame(move |w, _| card(w, p));
+}
+pub fn set_floating(window: &gpui::Window, floating: bool) {
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::AppKit(h) = handle.as_raw()
+    {
+        unsafe { ld_set_floating(h.ns_view.as_ptr(), floating) }
+    }
 }
 unsafe fn take(ptr: *mut c_char) -> Option<String> {
     if ptr.is_null() {
@@ -69,6 +80,12 @@ unsafe fn take(ptr: *mut c_char) -> Option<String> {
         ld_free(ptr);
         Some(s)
     }
+}
+pub fn selection_target() -> i32 {
+    unsafe { ld_selection_target() }
+}
+pub fn selected_text(target: i32) -> Result<Option<String>> {
+    Ok(unsafe { take(ld_selected_text(target)) })
 }
 pub fn clipboard() -> Result<Option<String>> {
     Ok(unsafe { take(ld_read()) })

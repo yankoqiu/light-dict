@@ -3,7 +3,7 @@
  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
  IgnorableNamespaces="uap rescap">
- <Identity Name="LightDict.Desktop" Publisher="CN=LightDict Development" Version="0.1.0.0" ProcessorArchitecture="x64"/>
+ <Identity Name="LightDict.Desktop" Publisher="CN=LightDict Development" Version="0.2.0.0" ProcessorArchitecture="x64"/>
  <Properties>
   <DisplayName>轻词 LightDict</DisplayName>
   <PublisherDisplayName>LightDict</PublisherDisplayName>
@@ -15,7 +15,7 @@
  <Resources><Resource Language="zh-CN"/><Resource Language="en-US"/></Resources>
  <Applications>
   <Application Id="LightDict" Executable="light-dict.exe" EntryPoint="Windows.FullTrustApplication">
-   <uap:VisualElements DisplayName="轻词 LightDict" Description="本地英汉查词与可选的翻译服务" BackgroundColor="#087865"
+   <uap:VisualElements DisplayName="轻词 LightDict" Description="本地英汉查词与可选的翻译服务" BackgroundColor="transparent"
     Square44x44Logo="Assets\Small.png" Square150x150Logo="Assets\Large.png"/>
   </Application>
  </Applications>

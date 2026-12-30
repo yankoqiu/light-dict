@@ -38,13 +38,18 @@ pub(crate) fn route(entries: Vec<Entry>, text: &str, source: Source) -> Route {
     if !entries.is_empty() {
         return Route::Found(entries);
     }
-    let han = text.chars().filter(|&c| is_han(c)).count();
-    let words = text
-        .split_whitespace()
-        .filter(|s| s.chars().any(|c| c.is_ascii_alphabetic()))
-        .count();
-    if source == Source::Pick || (han < 6 && words < 2) {
+    if source == Source::Pick || !is_sentence(text) {
         return Route::Manual;
     }
     Route::Translate(direction(text))
+}
+
+/// A local dictionary hit still takes precedence over this fallback.
+fn is_sentence(text: &str) -> bool {
+    text.chars().filter(|&c| is_han(c)).nth(5).is_some()
+        || text
+            .split_whitespace()
+            .filter(|s| s.chars().any(|c| c.is_ascii_alphabetic()))
+            .nth(1)
+            .is_some()
 }

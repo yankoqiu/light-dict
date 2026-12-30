@@ -17,7 +17,6 @@ use windows_sys::{
 #[derive(Default)]
 struct Mouse {
     tx: Option<async_channel::Sender<Gesture>>,
-    card: HWND,
     overlay: HWND,
     origin: Point,
     start: Option<Point>,
@@ -135,6 +134,12 @@ pub fn fit_expansion(
     }
 }
 pub fn card(window: &gpui::Window, p: Point) {
+    place_card(window, p, None);
+}
+pub fn resize_card(window: &gpui::Window, p: Point, size: gpui::Size<gpui::Pixels>) {
+    place_card(window, p, Some(size));
+}
+fn place_card(window: &gpui::Window, p: Point, desired: Option<gpui::Size<gpui::Pixels>>) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
@@ -142,13 +147,15 @@ pub fn card(window: &gpui::Window, p: Point) {
         return;
     };
     let hwnd = raw.hwnd.get() as HWND;
-    // The window is live for this call. Persist only a weak HWND used by GetWindowRect.
+    // The window owns this handle for the duration of the call.
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongW(
             hwnd,
             GWL_EXSTYLE,
-            (style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as i32,
+            // SWP_NOACTIVATE keeps the document focused when the card opens.
+            // A later click still needs to focus the editable source.
+            (style | WS_EX_TOOLWINDOW) as i32,
         );
         let monitor = MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST);
         let mut info: MONITORINFO = std::mem::zeroed();
@@ -158,11 +165,21 @@ pub fn card(window: &gpui::Window, p: Point) {
             for _ in 0..2 {
                 let mut r: RECT = std::mem::zeroed();
                 GetWindowRect(hwnd, &mut r);
+                let mut width = r.right - r.left;
+                let mut height = r.bottom - r.top;
+                if let Some(size) = desired {
+                    let mut client: RECT = std::mem::zeroed();
+                    if GetClientRect(hwnd, &mut client) != 0 {
+                        let scale = window.scale_factor();
+                        width += (f32::from(size.width) * scale).round() as i32 - client.right;
+                        height += (f32::from(size.height) * scale).round() as i32 - client.bottom;
+                    }
+                }
                 let b = place(
                     Rect::new(s.left, s.top, s.right, s.bottom),
                     p,
-                    r.right - r.left,
-                    r.bottom - r.top,
+                    width,
+                    height,
                 );
                 SetWindowPos(
                     hwnd,
@@ -176,10 +193,32 @@ pub fn card(window: &gpui::Window, p: Point) {
             }
         }
     }
-    MOUSE.with_borrow_mut(|m| m.card = hwnd);
 }
-pub fn forget_card() {
-    MOUSE.with_borrow_mut(|m| m.card = null_mut());
+
+/// Keep the reader visible when the user returns to the document behind it.
+pub fn set_floating(window: &gpui::Window, floating: bool) {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+        return;
+    };
+    // Borrow the live window, preserving its focus, position and size.
+    unsafe {
+        SetWindowPos(
+            raw.hwnd.get() as HWND,
+            if floating {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        );
+    }
 }
 
 unsafe extern "system" fn mouse(code: i32, msg: usize, data: isize) -> isize {
@@ -247,18 +286,16 @@ unsafe extern "system" fn mouse(code: i32, msg: usize, data: isize) -> isize {
                     && GetAsyncKeyState(VK_MENU as i32) < 0
                     && GetAsyncKeyState(VK_CONTROL as i32) >= 0
                 {
+                    // The reader handles Alt+click using its own text layout. Do not
+                    // consume the event or send it through desktop capture a second time.
+                    let mut owner = 0;
+                    GetWindowThreadProcessId(WindowFromPoint(native), &mut owner);
+                    if owner == std::process::id() {
+                        return false;
+                    }
                     m.suppress = true;
                     let _ = tx.try_send(Gesture::Pick(p));
                     return true;
-                }
-                if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
-                    let mut r: RECT = std::mem::zeroed();
-                    if m.card.is_null()
-                        || GetWindowRect(m.card, &mut r) == 0
-                        || PtInRect(&r, native) == 0
-                    {
-                        let _ = tx.try_send(Gesture::Dismiss);
-                    }
                 }
                 false
             })
