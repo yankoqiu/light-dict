@@ -354,7 +354,7 @@ impl Editor {
         let recording = self.recording.as_ref().map(|r| r.0);
         let registered = Recording::active(cx, self.recording.as_ref().map(|r| &r.1));
         let bindings = s.bindings();
-        let mut rows = surface(cx);
+        let mut rows = well(cx);
         for (i, (glyph, title, hint)) in [
             (Glyph::Search, "打开搜索", "手动输入"),
             (Glyph::Scan, "框选识别", "拖动框选"),
@@ -465,7 +465,7 @@ impl Editor {
             .gap_3()
             .child(heading("外观与发音"))
             .child(
-                surface(cx)
+                well(cx)
                     .mb_2()
                     .child(pref_row(Glyph::Appearance, "外观").child(appearance))
                     .child(rule(cx))

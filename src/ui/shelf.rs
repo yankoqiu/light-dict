@@ -293,14 +293,14 @@ impl Panel {
             .into_iter()
             .filter(|b| !books.iter().any(|i| i.book == *b))
             .collect::<Vec<_>>();
-        let mut list = surface(cx);
+        let mut list = well(cx);
         for (i, info) in books.iter().copied().enumerate() {
             if i > 0 {
                 list = list.child(rule(cx))
             }
             list = list.child(self.book_row(info, cx));
         }
-        let mut more = surface(cx);
+        let mut more = well(cx);
         for (i, b) in remaining.iter().enumerate() {
             if i > 0 {
                 more = more.child(rule(cx))
@@ -408,7 +408,7 @@ impl Panel {
             Ok(r) => r,
             Err(e) => return body.child(small(cx, e)),
         };
-        let mut items = surface(cx);
+        let mut items = well(cx);
         let shown = rows.len().min(PAGE);
         if shown == 0 {
             items = items.child(small(cx, "没有匹配的词条，试试更短的前缀。").p_4());

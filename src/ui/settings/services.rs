@@ -91,7 +91,7 @@ impl Editor {
         let c = palette(cx);
         let mut out = column().gap_3();
         if !s.profiles.is_empty() {
-            let mut saved = surface(cx);
+            let mut saved = well(cx);
             for (i, p) in s.profiles.iter().enumerate() {
                 let profile = p.clone();
                 let provider = PROVIDERS[provider_index(p)];
@@ -366,7 +366,7 @@ impl Editor {
         if kind == Kind::Azure {
             body = body.child(self.field_view("资源区域（可选）", &self.extra, 4, cx));
         }
-        let mut options = surface(cx).child(
+        let mut options = well(cx).child(
             row()
                 .px_3()
                 .py_2()

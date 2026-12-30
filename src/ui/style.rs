@@ -231,7 +231,7 @@ pub(super) fn brand() -> Div {
             .child("轻词"),
     )
 }
-pub(super) fn surface(cx: &App) -> Div {
+pub(super) fn well(cx: &App) -> Div {
     let c = palette(cx);
     column()
         .gap_0()
