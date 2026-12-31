@@ -31,7 +31,7 @@ pub fn messages(r: &Request) -> Result<Value> {
             )
         }
         Action::Explain => (
-            "用中文讲解一个重点短语和一个语法点。仅返回 JSON 对象，字符串字段 phrase、grammar、exampleEn、exampleZh。没有适合的短语时 phrase 留空。",
+            "用简体中文讲解一个重点短语和一个语法点。仅返回 JSON 对象，字段均为纯文本字符串，不加 Markdown。phraseEn 写英文短语，phrase 用一句话解释它在原句中的意思，没有合适的短语时两者都留空。grammarTitle 写简短的语法名称，grammar 结合原句用一两句话解释用法。exampleEn 写一个体现该用法的新英文例句，exampleZh 写对应的中文译文。说明中不要重复标题。",
             r.text.clone(),
         ),
     };

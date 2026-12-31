@@ -1,5 +1,6 @@
 use crate::{
-    Result, budget::*, credentials::*, providers, settings::*, stream::Sse, translator::*,
+    Result, budget::*, credentials::*, learning::Reply, providers, settings::*, stream::Sse,
+    translator::*,
 };
 use reqwest::Client;
 use std::{sync::OnceLock, time::Duration};
@@ -109,6 +110,19 @@ pub async fn execute(
     cancel: watch::Receiver<bool>,
     delta: impl Fn(String),
 ) -> Result<String> {
+    execute_structured(p, r, secrets, ledger, cancel, delta)
+        .await
+        .map(Reply::into_text)
+}
+
+pub async fn execute_structured(
+    p: &Profile,
+    r: &Request,
+    secrets: &impl Secrets,
+    ledger: &Ledger,
+    cancel: watch::Receiver<bool>,
+    delta: impl Fn(String),
+) -> Result<Reply> {
     if *cancel.borrow() {
         return Err("已取消");
     }
@@ -150,7 +164,7 @@ async fn send(
     ledger: &Ledger,
     mut cancel: watch::Receiver<bool>,
     delta: impl Fn(String),
-) -> Result<String> {
+) -> Result<Reply> {
     let req = providers::build(p, r, key)?;
     let streaming = p.kind == Kind::Chat && p.stream && r.action == Action::Translate;
     let count =
@@ -211,7 +225,7 @@ async fn send(
             )
         };
         ledger.complete(receipt, tokens)?;
-        crate::learning::render(r.action, &text)
+        Reply::parse(r.action, text)
     };
     tokio::select! {
         biased;

@@ -1,11 +1,11 @@
 use light_dict::{
-    catalog::{Book, CATALOG, Download, IMPORTS, Library},
+    catalog::{Book, CATALOG, Download, IMPORTS, Library, PersonalSources},
     query::Route,
     translator::Source,
 };
 
 #[test]
-fn imported_sources_coexist_without_becoming_downloads_or_replacing_existing_data() {
+fn preset_imports_reopen_once_without_replacing_existing_data() {
     let root = tempfile::tempdir().unwrap();
     let base = root.path().join("dict.sqlite");
     light_dict::dictionary::import("word,translation\nlight,本地\n".as_bytes(), &base).unwrap();
@@ -22,8 +22,6 @@ fn imported_sources_coexist_without_becoming_downloads_or_replacing_existing_dat
     );
     assert_eq!(open().list().len(), 1);
     for b in IMPORTS {
-        assert!(!CATALOG.contains(&b));
-        assert_eq!(b.bytes(), 0);
         let csv = format!("word,translation\nlight,fixture-{}\n", b.id());
         lib.import_csv(b, csv.as_bytes()).unwrap();
         assert!(
@@ -38,6 +36,7 @@ fn imported_sources_coexist_without_becoming_downloads_or_replacing_existing_dat
     lib.toggle(Book::Oxford).unwrap();
     drop(lib);
     let mut lib = open();
+    assert_eq!(lib.list().len(), IMPORTS.len() + 1);
     let Route::Found(entries) = lib.lookup("light", Source::Input).unwrap() else {
         panic!()
     };
@@ -47,6 +46,46 @@ fn imported_sources_coexist_without_becoming_downloads_or_replacing_existing_dat
     lib.remove(Book::MerriamWebster).unwrap();
     assert!(!open().installed(Book::MerriamWebster));
     assert!(open().installed(Book::Cambridge));
+}
+
+#[tokio::test]
+async fn bilingual_downloads_are_available_without_a_local_config() {
+    let root = tempfile::tempdir().unwrap();
+    let sources = PersonalSources::load(root.path()).unwrap();
+    for (book, bytes) in [
+        (Book::Oxford, 197_676_070),
+        (Book::MerriamWebster, 23_808_176 + 180_459_542),
+        (Book::Cambridge, 10_033_411),
+    ] {
+        assert_eq!(CATALOG.iter().filter(|&&b| b == book).count(), 1);
+        assert_eq!(book.bytes(), bytes);
+        assert!(!book.description().contains("导入"));
+        let job = sources.download(book).unwrap();
+        assert_eq!(job.total_bytes(), bytes);
+        job.cancel();
+        assert!(matches!(job.fetch(root.path()).await, Err("已取消下载")));
+    }
+    assert!(sources.download(Book::UserDictionary).is_err());
+    assert_eq!(root.path().read_dir().unwrap().count(), 0);
+}
+
+#[tokio::test]
+#[ignore = "Downloads the smallest bilingual MDX into a temporary library"]
+async fn live_bilingual_download() {
+    let root = tempfile::tempdir().unwrap();
+    let sources = PersonalSources::load(root.path()).unwrap();
+    let job = sources.download(Book::Cambridge).unwrap();
+    let mut lib = Library::open(root.path().to_owned(), None).unwrap();
+    lib.install(job.fetch(root.path()).await.unwrap()).unwrap();
+    assert_eq!(job.fraction(), 1.);
+    let db = lib.database(Book::Cambridge).unwrap();
+    let name = db.lookup("name").unwrap();
+    assert!(
+        name[0]
+            .readings
+            .iter()
+            .any(|s| s.pos == "n." && !s.zh.is_empty())
+    );
 }
 
 #[tokio::test]
@@ -96,7 +135,10 @@ async fn live_catalog() {
     }
     drop(lib);
     let lib = Library::open(root.path().to_owned(), None).unwrap();
-    assert_eq!(lib.list().len(), CATALOG.len());
+    assert_eq!(
+        lib.list().len(),
+        CATALOG.iter().filter(|b| !IMPORTS.contains(b)).count()
+    );
     let Route::Found(entries) = lib.lookup("give up", Source::Input).unwrap() else {
         panic!()
     };

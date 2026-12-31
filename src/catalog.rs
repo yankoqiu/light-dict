@@ -7,6 +7,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs::{self, File},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
@@ -17,6 +18,10 @@ use std::{
     time::Duration,
 };
 use tempfile::TempDir;
+use uuid::Uuid;
+
+mod personal;
+pub use personal::{PersonalSource, PersonalSources};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Book {
@@ -32,9 +37,12 @@ pub enum Book {
     Cambridge,
     Oxford,
     MerriamWebster,
+    /// General import action and legacy single-file index.
     UserDictionary,
+    /// An independent dictionary owned by the user.
+    Personal(Uuid),
 }
-/// User-supplied exports only. These never appear in the download catalog.
+/// Preset IDs remain valid for CLI imports and existing indexes.
 pub const IMPORTS: [Book; 4] = [
     Book::Oxford,
     Book::MerriamWebster,
@@ -44,7 +52,10 @@ pub const IMPORTS: [Book; 4] = [
 static IMPORT_NAMES: LazyLock<std::collections::BTreeMap<String, String>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../data/imports.json")).expect("invalid import names")
 });
-pub const CATALOG: [Book; 7] = [
+pub const CATALOG: [Book; 10] = [
+    Book::Oxford,
+    Book::MerriamWebster,
+    Book::Cambridge,
     Book::Ec,
     Book::OpenWordNet,
     Book::WordNet,
@@ -107,8 +118,8 @@ const EC: &[Asset] = &[
     ),
 ];
 impl Book {
-    pub fn id(self) -> &'static str {
-        match self {
+    pub fn id(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Local => "local",
             Self::Sample => "sample",
             Self::Ec => "ecdict",
@@ -122,7 +133,8 @@ impl Book {
             Self::Oxford => "oxford",
             Self::MerriamWebster => "merriam-webster",
             Self::UserDictionary => "user-dictionary",
-        }
+            Self::Personal(id) => return Cow::Owned(format!("personal-{id}")),
+        })
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -131,8 +143,9 @@ impl Book {
             Self::WordNet => "WordNet 3.1 英英词典",
             Self::Webster => "韦氏英英词典（历史版）",
             Self::Cambridge | Self::Oxford | Self::MerriamWebster | Self::UserDictionary => {
-                &IMPORT_NAMES[self.id()]
+                &IMPORT_NAMES[self.id().as_ref()]
             }
+            Self::Personal(_) => "个人词典",
             Self::Phrases => "英语短语动词",
             Self::Idioms => "英语习语",
             Self::Vocabulary => "核心英语词汇",
@@ -149,11 +162,12 @@ impl Book {
             Self::Phrases => "社区学习词表 · 短语动词与简明中译",
             Self::Idioms => "社区学习词表 · 英语习语与简明中译",
             Self::Vocabulary => "社区学习词表 · 常用英语单词与简明中译",
-            Self::Local
-            | Self::Cambridge
-            | Self::Oxford
-            | Self::MerriamWebster
-            | Self::UserDictionary => "从本机导入的词典",
+            Self::Cambridge | Self::Oxford | Self::MerriamWebster => {
+                &personal::builtin(self)
+                    .expect("missing bilingual source")
+                    .edition
+            }
+            Self::Local | Self::UserDictionary | Self::Personal(_) => "从本机导入的词典",
             Self::Sample => "内置示例",
         }
     }
@@ -229,7 +243,8 @@ impl Book {
         }
     }
     fn package(self) -> Option<&'static Package> {
-        if RELEASE.schema != 1 || !matches!(self, Self::OpenWordNet | Self::WordNet) {
+        if RELEASE.schema != 1 || !matches!(self, Self::OpenWordNet | Self::WordNet | Self::Webster)
+        {
             return None;
         }
         RELEASE.books.iter().find(|p| p.id == self.id())
@@ -238,6 +253,9 @@ impl Book {
         self.assets().iter().map(|a| a.1).sum()
     }
     pub fn bytes(self) -> u64 {
+        if let Some(source) = personal::builtin(self) {
+            return source.bytes();
+        }
         self.package()
             .map_or_else(|| self.source_bytes(), |p| p.bytes)
     }
@@ -246,9 +264,10 @@ impl Book {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Info {
     pub book: Book,
+    pub name: String,
     pub count: usize,
     pub enabled: bool,
     pub managed: bool,
@@ -256,6 +275,27 @@ pub struct Info {
 struct Volume {
     info: Info,
     db: Dictionary,
+}
+impl Volume {
+    fn order(&self) -> (u8, &str) {
+        match self.info.book {
+            Book::Cambridge | Book::Oxford | Book::MerriamWebster | Book::UserDictionary => (0, ""),
+            Book::Personal(_) => (0, &self.info.name),
+            Book::Local | Book::Ec => (1, ""),
+            Book::OpenWordNet => (2, ""),
+            Book::WordNet => (3, ""),
+            Book::Phrases | Book::Idioms | Book::Vocabulary => (4, ""),
+            _ => (5, ""),
+        }
+    }
+}
+
+fn personal_title(path: &Path) -> Result<&str> {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(char::is_control))
+        .ok_or("请使用有效的词典文件名")
 }
 pub struct Library {
     dir: PathBuf,
@@ -281,10 +321,28 @@ impl Library {
             };
             lib.push(book, db, false)?;
         }
-        for book in IMPORTS.into_iter().chain(CATALOG) {
+        for book in CATALOG.into_iter().chain([Book::UserDictionary]) {
             let path = book.path(&lib.dir);
             if path.is_file() && !lib.installed(book) {
                 lib.push(book, Dictionary::open(&path)?, true)?;
+            }
+        }
+        // Read only indexes created by the personal importer. Never treat a
+        // source filename or a path supplied by a dictionary as an index path.
+        if lib.dir.is_dir() {
+            for item in fs::read_dir(&lib.dir).map_err(|_| DISK)? {
+                let item = item.map_err(|_| DISK)?;
+                let path = item.path();
+                if let Some(id) = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix("personal-"))
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    && path == Book::Personal(id).path(&lib.dir)
+                    && item.file_type().is_ok_and(|t| t.is_file())
+                {
+                    lib.push(Book::Personal(id), Dictionary::open(&path)?, true)?;
+                }
             }
         }
         if lib.volumes.is_empty() {
@@ -301,26 +359,30 @@ impl Library {
     fn push(&mut self, book: Book, db: Dictionary, managed: bool) -> Result<()> {
         let info = Info {
             book,
+            name: if matches!(book, Book::Personal(_)) {
+                db.personal_name()?
+            } else {
+                book.name().to_owned()
+            },
             count: db.count()?,
             enabled: !self.disabled(book).is_file(),
             managed,
         };
         self.volumes.push(Volume { info, db });
-        self.volumes.sort_by_key(|v| match v.info.book {
-            Book::Cambridge | Book::Oxford | Book::MerriamWebster | Book::UserDictionary => 0,
-            Book::Local | Book::Ec => 1,
-            Book::OpenWordNet => 2,
-            Book::WordNet => 3,
-            Book::Phrases | Book::Idioms | Book::Vocabulary => 4,
-            _ => 5,
-        });
+        self.volumes.sort_by(|a, b| a.order().cmp(&b.order()));
         Ok(())
     }
     pub fn installed(&self, b: Book) -> bool {
         self.volumes.iter().any(|v| v.info.book == b)
     }
     pub fn list(&self) -> Vec<Info> {
-        self.volumes.iter().map(|v| v.info).collect()
+        self.volumes.iter().map(|v| v.info.clone()).collect()
+    }
+    pub fn name(&self, b: Book) -> &str {
+        self.volumes
+            .iter()
+            .find(|v| v.info.book == b)
+            .map_or_else(|| b.name(), |v| v.info.name.as_str())
     }
     pub fn database(&self, b: Book) -> Result<&Dictionary> {
         self.volumes
@@ -385,7 +447,7 @@ impl Library {
                 {
                     continue;
                 }
-                e.book = v.info.book.name();
+                e.book = v.info.name.clone();
                 e.phrase = v.db.related_phrase(&e.word).unwrap_or_default();
                 hits.push((rank, e));
             }
@@ -408,17 +470,46 @@ impl Library {
         dictionary::import(input, &dir.path().join("index.sqlite"))?;
         self.install(Staged { book, dir })
     }
-    pub fn import_file(&mut self, book: Book, path: &Path) -> Result<()> {
+    fn check_personal_title(&self, title: &str) -> Result<()> {
+        let key = dictionary::normalize(title);
+        if self
+            .volumes
+            .iter()
+            .any(|v| dictionary::normalize(&v.info.name) == key)
+        {
+            return Err("同名词典已存在，请先更改文件名或移除旧词典");
+        }
+        Ok(())
+    }
+    pub fn check_import(&self, book: Book, path: &Path) -> Result<()> {
+        if !IMPORTS.contains(&book) {
+            return Err("不支持此导入来源");
+        }
+        if book == Book::UserDictionary {
+            return self.check_personal_title(personal_title(path)?);
+        }
         if self.installed(book) {
             return Err("这部词典已导入，如需替换请先在词典页移除");
         }
-        self.install(Download::new(book).stage_import(&self.dir, path)?)
+        Ok(())
+    }
+    pub fn import_file(&mut self, book: Book, path: &Path) -> Result<Book> {
+        self.check_import(book, path)?;
+        let staged = Download::new(book).stage_import(&self.dir, path)?;
+        let installed = staged.book;
+        self.install(staged)?;
+        Ok(installed)
     }
     pub fn install(&mut self, staged: Staged) -> Result<()> {
         let b = staged.book;
         let dest = b.path(&self.dir);
         if self.installed(b) || dest.exists() {
             return Err("这部词典已安装");
+        }
+        if matches!(b, Book::Personal(_)) {
+            let name =
+                Dictionary::open(&staged.dir.path().join("index.sqlite"))?.personal_name()?;
+            self.check_personal_title(&name)?;
         }
         let marker = self.disabled(b);
         if marker.exists() {
@@ -438,6 +529,7 @@ pub struct Staged {
 
 pub struct Download {
     pub book: Book,
+    personal: Option<PersonalSource>,
     received: AtomicU64,
     fallback: AtomicBool,
     cancelled: AtomicBool,
@@ -447,6 +539,7 @@ impl Download {
     pub fn new(book: Book) -> Self {
         Self {
             book,
+            personal: None,
             received: AtomicU64::new(0),
             fallback: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
@@ -476,14 +569,16 @@ impl Download {
         self.fallback.load(Ordering::Acquire)
     }
     pub fn total_bytes(&self) -> u64 {
-        if self.using_fallback() {
+        if let Some(source) = &self.personal {
+            source.bytes()
+        } else if self.using_fallback() {
             self.book.source_bytes()
         } else {
             self.book.bytes()
         }
     }
     pub fn cancel_message(&self) -> &'static str {
-        if IMPORTS.contains(&self.book) {
+        if self.book == Book::UserDictionary {
             "已取消导入"
         } else {
             CANCELED
@@ -534,14 +629,31 @@ impl Download {
         if Dictionary::open(&dest)?.count()? == 0 {
             return Err(INVALID);
         }
-        Ok(Staged {
-            book: self.book,
-            dir,
-        })
+        let book = if self.book == Book::UserDictionary {
+            let title = personal_title(path)?;
+            // Keep the display name with the index so install and removal
+            // stay atomic and the original path never needs to be stored.
+            let db = rusqlite::Connection::open(&dest).map_err(|_| DISK)?;
+            db.execute("CREATE TABLE personal_dictionary(name TEXT NOT NULL)", [])
+                .map_err(|_| DISK)?;
+            db.execute("INSERT INTO personal_dictionary VALUES (?1)", [title])
+                .map_err(|_| DISK)?;
+            Book::Personal(Uuid::new_v4())
+        } else {
+            self.book
+        };
+        Ok(Staged { book, dir })
     }
     // Runs on a dedicated worker, never on the GPUI thread. A temporary
     // directory on the destination volume keeps publication atomic.
     pub async fn fetch(&self, root: &Path) -> Result<Staged> {
+        if let Some(source) = self
+            .personal
+            .as_ref()
+            .or_else(|| personal::builtin(self.book))
+        {
+            return source.stage(self, root).await;
+        }
         self.fetch_with_package(root, self.book.package()).await
     }
     async fn fetch_with_package(&self, root: &Path, package: Option<&Package>) -> Result<Staged> {
@@ -706,7 +818,7 @@ fn release_redirect(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
             Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")
         )
 }
-fn verify(size: u64, expected: u64, sha: Sha256, digest: &str) -> Result<()> {
+pub(crate) fn verify(size: u64, expected: u64, sha: Sha256, digest: &str) -> Result<()> {
     if size != expected
         || !sha.finalize().iter().enumerate().all(|(i, b)| {
             digest
@@ -842,7 +954,7 @@ fn build(book: Book, dir: &Path, stop: &AtomicBool) -> Result<()> {
         csv.flush().map_err(|_| DISK)?;
         drop(csv);
         dictionary::import(open("import.csv")?, &path)?;
-        if let Some(files) = wn_files {
+        let notice = if let Some(files) = wn_files {
             // Keep the original copyright and license in the installed copy.
             let notice = BufReader::new(open(files[0])?)
                 .lines()
@@ -852,6 +964,13 @@ fn build(book: Book, dir: &Path, stop: &AtomicBool) -> Result<()> {
             if notice.is_empty() {
                 return Err(INVALID);
             }
+            Some(notice)
+        } else if book == Book::Webster {
+            Some(include_str!("../data/webster.txt").to_owned())
+        } else {
+            None
+        };
+        if let Some(notice) = notice {
             let db = rusqlite::Connection::open(&path).map_err(|_| DISK)?;
             db.execute("CREATE TABLE license(notice TEXT)", [])
                 .map_err(|_| DISK)?;
@@ -871,8 +990,8 @@ mod tests {
 
     #[test]
     fn manifest_pins_only_the_supported_indexes() {
-        assert_eq!(RELEASE.books.len(), 2);
-        for b in [Book::OpenWordNet, Book::WordNet] {
+        assert_eq!(RELEASE.books.len(), 3);
+        for b in [Book::OpenWordNet, Book::WordNet, Book::Webster] {
             let p = b.package().unwrap();
             assert!(p.bytes > 0 && p.database_bytes > 0 && p.entries > 0);
             assert_eq!(b.bytes(), p.bytes);
@@ -939,9 +1058,19 @@ mod tests {
     #[tokio::test]
     #[ignore = "Downloads both WordNet packages and rebuilds them from pinned sources"]
     async fn live_release_fallback() {
+        check_packages(&[Book::OpenWordNet, Book::WordNet]).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "Downloads the historical Webster index and its original JSON"]
+    async fn live_webster_fallback() {
+        check_packages(&[Book::Webster]).await;
+    }
+
+    async fn check_packages(books: &[Book]) {
         let mut manifest: Manifest =
             serde_json::from_str(include_str!("../data/releases.json")).unwrap();
-        for b in [Book::OpenWordNet, Book::WordNet] {
+        for &b in books {
             let root = tempfile::tempdir().unwrap();
             let task = Download::new(b);
             let original = task.fetch(root.path()).await.unwrap();
@@ -977,7 +1106,19 @@ mod tests {
             let license: String = db
                 .query_row("SELECT notice FROM main.license", [], |row| row.get(0))
                 .unwrap();
-            assert!(license.contains("Copyright 2011") && license.contains("Source: https://"));
+            assert!(license.contains("Source: https://"));
+            if b == Book::Webster {
+                let rebuilt: String = db
+                    .query_row("SELECT notice FROM rebuilt.license", [], |row| row.get(0))
+                    .unwrap();
+                assert!(license.contains("GNU GENERAL PUBLIC LICENSE"));
+                assert_eq!(license.replace("\r\n", "\n"), rebuilt.replace("\r\n", "\n"));
+                let dict = Dictionary::open(&original.dir.path().join("index.sqlite")).unwrap();
+                assert_eq!(dict.count().unwrap(), 102_217);
+                assert!(!dict.lookup("rain").unwrap().is_empty());
+            } else {
+                assert!(license.contains("Copyright 2011"));
+            }
             eprintln!("{b:?} verified release and fallback match");
         }
     }

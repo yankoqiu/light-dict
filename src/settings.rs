@@ -181,6 +181,7 @@ pub struct Settings {
     pub translation_profile: Option<String>,
     pub learning_profile: Option<String>,
     pub default_accent: String,
+    pub speech: crate::speech::SpeechSettings,
     pub accent_display: AccentDisplay,
     pub appearance: Appearance,
     /// User-selected sRGB color, stored as 0xRRGGBB.
@@ -203,6 +204,7 @@ impl Default for Settings {
             translation_profile: None,
             learning_profile: None,
             default_accent: "en-US".into(),
+            speech: Default::default(),
             accent_display: AccentDisplay::Both,
             appearance: Appearance::System,
             theme_color: OCEAN_BLUE,

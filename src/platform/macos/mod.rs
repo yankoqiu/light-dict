@@ -2,7 +2,7 @@ use crate::{
     Result,
     pick::{Point, Rect},
     platform::{CardAnchor, Gesture},
-    speech::Accent,
+    speech::Voice,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -20,7 +20,9 @@ unsafe extern "C" {
     fn ld_selection_target() -> i32;
     fn ld_selected_text(pid: i32) -> *mut c_char;
     fn ld_free(value: *mut c_char);
-    fn ld_voice(word: *const c_char, us: bool) -> bool;
+    fn ld_voice(word: *const c_char, locale: *const c_char) -> bool;
+    fn ld_speaking(cancel: bool) -> bool;
+    fn ld_play_wav(bytes: *const u8, length: usize) -> bool;
     fn ld_recognize(x: i32, y: i32, w: i32, h: i32, pick: bool) -> *mut c_char;
 }
 static TX: OnceLock<async_channel::Sender<Gesture>> = OnceLock::new();
@@ -99,18 +101,34 @@ pub fn selected_text(target: i32) -> Result<Option<String>> {
 pub fn clipboard() -> Result<Option<String>> {
     Ok(unsafe { take(ld_read()) })
 }
-pub fn voices() -> Vec<Accent> {
-    [Accent::Us, Accent::Uk]
+pub fn voices() -> Vec<Voice> {
+    Voice::ALL
         .into_iter()
-        .filter(|a| unsafe { ld_voice(std::ptr::null(), *a == Accent::Us) })
+        .filter(|v| {
+            let locale = CString::new(v.locale()).unwrap();
+            unsafe { ld_voice(std::ptr::null(), locale.as_ptr()) }
+        })
         .collect()
 }
-pub fn speak(word: &str, a: Accent) -> Result<()> {
+pub fn speak(word: &str, voice: Voice, stop: &std::sync::atomic::AtomicBool) -> Result<()> {
     let word = CString::new(word).map_err(|_| "发音文本无效")?;
-    if unsafe { ld_voice(word.as_ptr(), a == Accent::Us) } {
-        Ok(())
-    } else {
-        Err("缺少相应系统语音")
+    let locale = CString::new(voice.locale()).unwrap();
+    if !unsafe { ld_voice(word.as_ptr(), locale.as_ptr()) } {
+        return Err(voice.missing());
+    }
+    wait_for_speech(stop);
+    Ok(())
+}
+pub fn play_wav(bytes: &[u8], stop: &std::sync::atomic::AtomicBool) -> Result<()> {
+    if !unsafe { ld_play_wav(bytes.as_ptr(), bytes.len()) } {
+        return Err("无法播放 WAV 音频，请检查语音服务");
+    }
+    wait_for_speech(stop);
+    Ok(())
+}
+fn wait_for_speech(stop: &std::sync::atomic::AtomicBool) {
+    while unsafe { ld_speaking(stop.load(std::sync::atomic::Ordering::Relaxed)) } {
+        std::thread::sleep(std::time::Duration::from_millis(40));
     }
 }
 pub fn recognize(

@@ -3,15 +3,14 @@ mod mouse;
 mod overlay;
 mod recognizer;
 mod selection;
-use crate::{Result, pick::*, speech::Accent};
+mod speech;
+use crate::{Result, pick::*};
 pub use capture::{recognize, worker};
 pub use mouse::{Hook, card, fit_expansion, resize_card, select, set_floating, watch};
 pub use selection::{selected_text, selection_target};
+pub use speech::{play_wav, speak, voices};
 use std::ptr::null_mut;
-use windows::{
-    Win32::{Media::Speech::*, System::Com::*, UI::Accessibility::*},
-    core::BSTR,
-};
+use windows::Win32::{System::Com::*, UI::Accessibility::*};
 use windows_sys::Win32::System::{DataExchange::*, Memory::*, Ole::*};
 
 pub fn clipboard() -> Result<Option<String>> {
@@ -62,38 +61,6 @@ impl Drop for Apartment {
         unsafe { CoUninitialize() }
     }
 }
-fn voice(a: Accent, word: Option<&str>) -> Option<()> {
-    let _com = Apartment::new()?;
-    // All SAPI interfaces are released before this thread leaves its COM apartment.
-    unsafe {
-        let speaker: ISpeechVoice = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER).ok()?;
-        let language = match a {
-            Accent::Us => "Language=409",
-            Accent::Uk => "Language=809",
-        };
-        let voices = speaker
-            .GetVoices(&BSTR::from(language), &BSTR::new())
-            .ok()?;
-        let token = voices.Item(0).ok()?;
-        if let Some(text) = word {
-            speaker.putref_Voice(&token).ok()?;
-            speaker
-                .Speak(&BSTR::from(text), SpeechVoiceSpeakFlags(SPF_IS_NOT_XML.0))
-                .ok()?;
-        }
-        Some(())
-    }
-}
-pub fn voices() -> Vec<Accent> {
-    [Accent::Us, Accent::Uk]
-        .into_iter()
-        .filter(|&a| voice(a, None).is_some())
-        .collect()
-}
-pub fn speak(text: &str, a: Accent) -> Result<()> {
-    voice(a, Some(text)).ok_or("未安装此口音的系统语音或播放失败")
-}
-
 fn accessible(p: Point) -> Option<String> {
     let _com = Apartment::new()?;
     // UIA may return the nearest character. Check the character rectangle before

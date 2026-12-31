@@ -5,6 +5,7 @@
 *.mdd
 *.MDX
 *.MDD
+personal-sources.json
 *.db
 *.msix
 *.pfx

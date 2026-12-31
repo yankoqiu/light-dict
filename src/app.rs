@@ -6,7 +6,7 @@ use global_hotkey::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::Root;
-use light_dict::catalog::{Book, Download, Library};
+use light_dict::catalog::{Book, Download, IMPORTS, Library, PersonalSources};
 use light_dict::{
     Result, clipboard,
     hotkeys::{Keys, check_bindings, validate},
@@ -63,6 +63,8 @@ pub struct Services {
     pub preview: bool,
     db: OnceLock<Result<Mutex<Library>>>,
     transfer: Mutex<Option<Arc<Download>>>,
+    personal: OnceLock<Result<PersonalSources>>,
+    pub voices: Mutex<Option<Arc<light_dict::speech::offline::Download>>>,
     runtime: OnceLock<Result<tokio::runtime::Runtime>>,
 }
 impl Services {
@@ -86,6 +88,17 @@ impl Services {
     pub fn transfer(&self) -> Option<Arc<Download>> {
         self.transfer.lock().unwrap().clone()
     }
+    pub fn personal_sources(&self) -> Result<&PersonalSources> {
+        self.personal
+            .get_or_init(|| {
+                if self.preview {
+                    return Ok(PersonalSources::default());
+                }
+                PersonalSources::load(&light_dict::data_dir()?)
+            })
+            .as_ref()
+            .map_err(|e| *e)
+    }
     pub fn download(self: &Arc<Self>, book: Book) -> Result<()> {
         self.start_transfer(book, None)
     }
@@ -104,10 +117,16 @@ impl Services {
         if current.as_ref().is_some_and(|t| t.result().is_none()) {
             return Err("请等当前词典安装完成");
         }
-        if self.library()?.installed(book) {
+        if let Some(path) = &import {
+            self.library()?.check_import(book, path)?;
+        } else if self.library()?.installed(book) {
             return Err("词典已安装");
         }
-        let job = Arc::new(Download::new(book));
+        let job = Arc::new(if import.is_none() && IMPORTS.contains(&book) {
+            self.personal_sources()?.download(book)?
+        } else {
+            Download::new(book)
+        });
         *current = Some(job.clone());
         let services = self.clone();
         std::thread::spawn(move || {
@@ -1017,12 +1036,33 @@ pub fn smoke_test() {
             ..Services::default()
         });
         let isolated = tempfile::tempdir().expect("temporary library");
-        let _ = services
-            .db
-            .set(Library::open(isolated.path().to_owned(), None).map(Mutex::new));
+        let article_preview =
+            std::env::var_os("LIGHTDICT_PREVIEW_ARTICLES").map(std::path::PathBuf::from);
+        let _ = services.db.set(
+            Library::open(
+                article_preview
+                    .clone()
+                    .unwrap_or_else(|| isolated.path().to_owned()),
+                None,
+            )
+            .map(Mutex::new),
+        );
         cx.spawn(async move |cx| {
             let _isolated = isolated;
+            let learning_only = cfg!(feature = "visual-tests")
+                && std::env::var_os("LIGHTDICT_PREVIEW_LEARNING").is_some();
+            let voices_only = std::env::var_os("LIGHTDICT_PREVIEW_VOICES").is_some();
+            let personal_preview = std::env::var_os("LIGHTDICT_PREVIEW_PERSONAL");
+            if let Some(dir) = &personal_preview {
+                let _ = services
+                    .personal
+                    .set(PersonalSources::load(std::path::Path::new(dir)));
+            }
             #[cfg(feature = "visual-tests")]
+            if !learning_only
+                && !voices_only
+                && personal_preview.is_none()
+                && article_preview.is_none()
             {
                 check_short_ocr(services.clone(), cx).await;
                 check_scan(services.clone(), cx).await;
@@ -1042,9 +1082,21 @@ pub fn smoke_test() {
                 );
                 preview
             });
-            for page in [
-                24, 28, 25, 26, 27, 0, 19, 20, 21, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-            ] {
+            let pages: &[i32] = if article_preview.is_some() {
+                &[57, 58, 59, 60, 61]
+            } else if personal_preview.is_some() {
+                &[2, 7]
+            } else if voices_only {
+                &[53, 54, 55, 56]
+            } else if learning_only {
+                &[51]
+            } else {
+                &[
+                    24, 28, 25, 26, 27, 0, 19, 20, 21, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                    16,
+                ]
+            };
+            for &page in pages {
                 let pick = matches!(page, 1 | 11..=16);
                 let panel = Rc::new(RefCell::new(None));
                 let weak = panel.clone();
@@ -1057,7 +1109,7 @@ pub fn smoke_test() {
                     services
                 };
                 let dimensions = match page {
-                    2 | 3 | 7..=10 => crate::ui::preferences_size(),
+                    2 | 3 | 7..=10 | 53..=56 => crate::ui::preferences_size(),
                     _ => crate::ui::search_size(),
                 };
                 let bounds = cx.update(|cx| Bounds::centered(None, dimensions, cx));
@@ -1074,9 +1126,10 @@ pub fn smoke_test() {
                         let launch = Launch {
                             source: if pick { Source::Pick } else { Source::Input },
                             anchor: pick.then_some(CardAnchor::Word(Point::default())),
-                            settings: matches!(page, 2 | 3 | 7..=10),
+                            settings: matches!(page, 2 | 3 | 7..=10 | 53..=56),
                             library: matches!(page, 7 | 8),
                             text: match page {
+                                57..=61 => "name",
                                 1 => "went",
                                 4 => "colour",
                                 11 => "morning",
@@ -1092,7 +1145,10 @@ pub fn smoke_test() {
                             ..Launch::default()
                         };
                         let view = cx.new(|cx| Panel::new(launch, tx, services, w, cx));
-                        if matches!(page,19..=21|25..=28) {
+                        if voices_only {
+                            view.update(cx, |p, cx| p.preview_speech(page, w, cx));
+                        }
+                        if matches!(page,19..=21|25..=28|51) {
                             view.update(cx, |p, cx| p.preview_sentence(page, w, cx));
                         }
                         if page == 24 {
@@ -1116,13 +1172,28 @@ pub fn smoke_test() {
                 cx.background_executor()
                     .timer(Duration::from_millis(450))
                     .await;
+                if (57..=61).contains(&page) {
+                    h.update(cx, |_, _, cx| {
+                        panel
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .upgrade()
+                            .unwrap()
+                            .update(cx, |p, cx| p.preview_article(page, cx));
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(450))
+                        .await;
+                }
                 cx.update_window(h.into(), |_, w, cx| {
                     #[cfg(feature = "visual-tests")]
                     w.render_to_image()
                         .expect("render LightDict frame")
                         .save(format!("target/preview-{page}.png"))
                         .expect("save preview");
-                    if page >= 19 {
+                    if (19..=51).contains(&page) {
                         let view = panel
                             .borrow()
                             .as_ref()
@@ -1131,7 +1202,7 @@ pub fn smoke_test() {
                             .expect("sentence");
                         assert_eq!(
                             view.read(cx).has_translation(),
-                            matches!(page, 19 | 20 | 25 | 26 | 28)
+                            matches!(page, 19 | 20 | 25 | 26 | 28 | 51)
                         );
                         if matches!(page, 21 | 27) {
                             view.read(cx).check_draft(cx);
@@ -1564,6 +1635,7 @@ pub fn smoke_test() {
                     3 => Some(34),
                     7 => Some(35),
                     10 => Some(36),
+                    51 => Some(52),
                     _ => None,
                 } {
                     let view = panel.borrow().as_ref().unwrap().upgrade().unwrap();

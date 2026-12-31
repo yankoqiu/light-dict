@@ -1,6 +1,6 @@
 [package]
 name = "light-dict"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 default-run = "light-dict"
 
@@ -39,7 +39,8 @@ keyring = { version = "3", features = ["apple-native", "windows-native"], option
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", optional = true, features = [
  "Win32_UI_Accessibility", "Win32_System_Com", "Win32_Media_Speech",
- "AI_MachineLearning", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation_Collections"
+ "AI_MachineLearning", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation_Collections",
+ "Media_SpeechSynthesis", "Media_Core", "Media_Playback"
 ] }
 windows-sys = {version = "0.61", optional = true, features = [
  "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi",

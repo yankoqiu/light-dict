@@ -251,15 +251,29 @@ char *ld_read(void) {
     return s ? strdup(s.UTF8String) : NULL;
 }
 void ld_free(char *s) { free(s); }
-bool ld_voice(const char *word, bool us) {
+static AVSpeechSynthesizer *speaker;
+static AVAudioPlayer *wavPlayer;
+bool ld_play_wav(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
-        NSString *locale = us ? @"en-US" : @"en-GB";
+        NSData *data = [NSData dataWithBytes:bytes length:length];
+        __block bool started = false;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            wavPlayer = [[AVAudioPlayer alloc] initWithData:data error:nil];
+            started = [wavPlayer play];
+            if (!started) wavPlayer = nil;
+        });
+        return started;
+    }
+}
+bool ld_voice(const char *word, const char *language) {
+    @autoreleasepool {
+        NSString *locale = [NSString stringWithUTF8String:language];
         for (AVSpeechSynthesisVoice *v in AVSpeechSynthesisVoice.speechVoices) {
             if (![v.language isEqualToString:locale]) continue;
             if (word) {
                 NSString *text = [NSString stringWithUTF8String:word];
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    static AVSpeechSynthesizer *speaker;
+                // Playback is initiated by the speech worker, never the main queue.
+                dispatch_sync(dispatch_get_main_queue(), ^{
                     if (!speaker) speaker = [AVSpeechSynthesizer new];
                     AVSpeechUtterance *u = [AVSpeechUtterance speechUtteranceWithString:text];
                     u.voice = v;
@@ -270,6 +284,20 @@ bool ld_voice(const char *word, bool us) {
         }
         return false;
     }
+}
+
+bool ld_speaking(bool cancel) {
+    __block bool active = false;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        if (cancel) {
+            [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+            [wavPlayer stop];
+        } else {
+            active = speaker.isSpeaking || wavPlayer.isPlaying;
+        }
+        if (!active) wavPlayer = nil;
+    });
+    return active;
 }
 
 // Ask only for the character at the pointer, then a bounded range around it.

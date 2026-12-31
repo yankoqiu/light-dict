@@ -15,11 +15,11 @@ pub(super) fn small(cx: &App, s: impl Into<SharedString>) -> Div {
         .line_height(px(18.))
         .child(s.into())
 }
-pub(super) fn heading(text: &'static str) -> Div {
+pub(super) fn heading(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(14.))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(text)
+        .child(text.into())
 }
 pub(super) fn rule(cx: &App) -> Div {
     let c = palette(cx);
@@ -37,6 +37,7 @@ pub(super) enum Glyph {
     Close,
     Back,
     Speaker,
+    Stop,
     Copy,
     Grip,
     Scan,
@@ -44,7 +45,6 @@ pub(super) enum Glyph {
     Selection,
     Info,
     Clipboard,
-    Silent,
     Check,
     Spark,
     Keyboard,
@@ -83,6 +83,7 @@ pub(super) fn icon(g: Glyph, side: f32, color: u32) -> Svg {
         Close => "M6 6l12 12M18 6 6 18",
         Back => "M14 5l-7 7 7 7",
         Speaker => "M3 9h4l5-4v14l-5-4H3ZM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14",
+        Stop => "M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
         Copy => {
             "M9 8h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"
         }
@@ -95,7 +96,6 @@ pub(super) fn icon(g: Glyph, side: f32, color: u32) -> Svg {
             "M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9ZM8 12h8m-8 4h5"
         }
         Check => "M4 12l5 5L20 6",
-        Silent => "M3 9h4l5-4v14l-5-4H3ZM16 10l5 5m0-5-5 5",
         Spark => "M10 4c1 6 2 8 8 9-6 1-7 3-8 9-1-6-2-8-8-9 6-1 7-3 8-9Zm9-2v6m-3-3h6",
         Keyboard => {
             "M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 4h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M9 15h6"

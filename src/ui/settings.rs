@@ -1,6 +1,7 @@
 use super::*;
 mod models;
 mod services;
+mod speech;
 use crate::app::Recording;
 use gpui_component::{
     Sizable as _,
@@ -14,6 +15,7 @@ use light_dict::{
 };
 use light_dict::{hotkeys::Chord, speech::AccentDisplay};
 use models::ModelPicker;
+pub(super) use speech::VoiceEditor;
 type Field = Entity<InputState>;
 fn field(
     value: &str,

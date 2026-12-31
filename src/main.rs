@@ -2,6 +2,15 @@
 mod app;
 mod ui;
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--kokoro-worker")
+    {
+        if light_dict::speech::engine::worker().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(windows)]
     if std::env::args_os()
         .nth(1)

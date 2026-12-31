@@ -1,3 +1,5 @@
+mod analysis;
+mod audio;
 mod capture;
 mod card;
 mod reader;
@@ -9,9 +11,17 @@ mod style;
 mod theme;
 use theme::palette;
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum DefinitionView {
+    Brief,
+    Details,
+    Full,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     General,
     Services,
+    Speech,
     Library,
 }
 fn expand(w: &mut Window, target: Size<Pixels>) {
@@ -35,10 +45,11 @@ use light_dict::{
     budget::Ledger,
     credentials::Vault,
     dictionary::Entry,
+    learning::{Analysis, Reply},
     platform::native,
     query::{self, Route},
     settings::{Appearance, Settings},
-    speech::Accent,
+    speech::{Accent, Voice},
     translator::{Action, Direction, Jobs, Request, Source},
 };
 use settings::Editor;
@@ -61,9 +72,9 @@ enum Update {
     Tested(u64, Result<()>, String),
     Word(u64, Result<Route>),
     Delta(u64, String),
-    Finish(u64, Action, Result<String>),
-    Voices(Vec<Accent>),
-    Alert(&'static str),
+    Finish(u64, Action, Result<Reply>),
+    Voices(Vec<Voice>),
+    Spoken(Arc<std::sync::atomic::AtomicBool>, Result<()>),
 }
 pub struct Panel {
     tx: Sender<Command>,
@@ -80,7 +91,7 @@ pub struct Panel {
     measured: std::rc::Rc<std::cell::Cell<(i32, usize)>>,
     reader: reader::Reader,
     selected: usize,
-    expanded: bool,
+    definition_view: DefinitionView,
     pub(crate) direction_open: bool,
     input: Entity<TextareaState>,
     context: Entity<InputState>,
@@ -89,9 +100,11 @@ pub struct Panel {
     direction: Option<Direction>,
     notice: String,
     notice_id: usize,
-    voices: Vec<Accent>,
+    voices: Option<Vec<Voice>>,
+    playback: Option<audio::Playback>,
+    voice_editor: Option<settings::VoiceEditor>,
     translation: String,
-    analysis: String,
+    analysis: Option<Analysis>,
     focus: Option<String>,
     busy: bool,
     streaming: bool,
@@ -216,7 +229,7 @@ impl Panel {
             measured: Default::default(),
             reader: Default::default(),
             selected: 0,
-            expanded: false,
+            definition_view: DefinitionView::Brief,
             direction_open: false,
             input,
             context,
@@ -225,9 +238,11 @@ impl Panel {
             direction: None,
             notice,
             notice_id: 0,
-            voices: vec![],
+            voices: None,
+            playback: None,
+            voice_editor: None,
             translation: String::new(),
-            analysis: String::new(),
+            analysis: None,
             focus: None,
             busy: false,
             streaming: false,
@@ -258,6 +273,9 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         if active {
+            if self.voices.is_some() && !self.services.preview {
+                self.refresh_voices();
+            }
             // After the first interaction the user controls the position.
             if !self.scanning && self.anchor.take().is_some() && self.editor.is_none() {
                 self.input.update(cx, |s, cx| s.focus(w, cx));
@@ -285,6 +303,7 @@ impl Panel {
     }
     pub(crate) fn show_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.stop_request();
+        self.playback = None;
         self.notice.clear();
         let current = w.viewport_size();
         self.page = Page::General;
@@ -305,6 +324,8 @@ impl Panel {
         cx.notify();
     }
     pub(crate) fn back_to_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.voice_editor = None;
+        self.playback = None;
         self.stop_request();
         self.editor = None;
         self.browser = None;
@@ -313,7 +334,7 @@ impl Panel {
         // Refresh offline hits only. Changing dictionaries must never submit a translation.
         if !self.original.is_empty()
             && self.translation.is_empty()
-            && self.analysis.is_empty()
+            && self.analysis.is_none()
             && let Ok(route) = self.services.lookup(&self.original, self.source)
         {
             match route {
@@ -345,13 +366,14 @@ impl Panel {
         self.streaming = false;
     }
     fn reset(&mut self) {
+        self.playback = None;
         self.stop_request();
         self.entries.clear();
         self.selected = 0;
-        self.expanded = false;
+        self.definition_view = DefinitionView::Brief;
         self.reader.reset();
         self.translation.clear();
-        self.analysis.clear();
+        self.analysis = None;
         self.focus = None;
         self.notice.clear();
     }
@@ -381,20 +403,19 @@ impl Panel {
         }
         let (id, _) = self.jobs.begin();
         self.busy = true;
+        if self.voices.is_none() {
+            self.refresh_voices();
+        }
         let services = self.services.clone();
         let tx = self.updates.clone();
         std::thread::spawn(move || {
             let result = services.lookup(&text, source);
-            let voice = matches!(result, Ok(Route::Found(_) | Route::Translate(_)));
             let _ = tx.send_blocking(Update::Lookup(id, result));
-            if voice {
-                let _ = tx.send_blocking(Update::Voices(native::voices()));
-            }
         });
     }
     fn receive(&mut self, msg: Update, cx: &mut Context<Self>) {
         match msg {
-            Update::Voices(v) => self.voices = v,
+            Update::Voices(v) => self.voices = Some(v),
             Update::Models(id, result) => self.models_received(id, result, cx),
             Update::Tested(id, result, usage) if self.jobs.current(id) => {
                 self.stop_request();
@@ -403,8 +424,17 @@ impl Panel {
                 }
             }
             Update::Word(id, result) => self.reader.receive(id, result),
-            Update::Alert(e) if self.editor.is_some() => self.flash(e, cx),
-            Update::Alert(e) => self.notice = e.into(),
+            Update::Spoken(stop, result) if !stop.load(std::sync::atomic::Ordering::Relaxed) => {
+                self.playback = None;
+                if let Err(e) = result {
+                    if self.editor.is_some() {
+                        self.flash(e, cx);
+                    } else {
+                        self.notice = e.into();
+                    }
+                    self.refresh_voices();
+                }
+            }
             Update::Lookup(id, result) if self.jobs.current(id) => {
                 self.jobs.cancel();
                 self.busy = false;
@@ -432,8 +462,8 @@ impl Panel {
                 self.busy = false;
                 self.jobs.cancel();
                 match r {
-                    Ok(text) if action == Action::Translate => self.translation = text,
-                    Ok(text) => self.analysis = text,
+                    Ok(Reply::Translation(text)) => self.translation = text,
+                    Ok(Reply::Analysis(analysis)) => self.analysis = Some(analysis),
                     Err(e) => {
                         if action == Action::Translate {
                             self.translation.clear()
@@ -477,9 +507,10 @@ impl Panel {
         self.busy = false;
         let action = r.action;
         self.streaming = action == Action::Translate && p.stream;
+        self.analysis = None;
         if action == Action::Translate {
+            self.playback = None;
             self.translation.clear();
-            self.analysis.clear();
         }
         let Ok(runtime) = self.services.runtime() else {
             self.notice = "无法启动翻译任务".into();
@@ -491,9 +522,16 @@ impl Panel {
         runtime.spawn(async move {
             let result = match light_dict::data_dir() {
                 Ok(dir) => {
-                    light_dict::http::execute(&p, &r, &Vault, &Ledger::new(&dir), cancel, |s| {
-                        let _ = tx.try_send(Update::Delta(id, s));
-                    })
+                    light_dict::http::execute_structured(
+                        &p,
+                        &r,
+                        &Vault,
+                        &Ledger::new(&dir),
+                        cancel,
+                        |s| {
+                            let _ = tx.try_send(Update::Delta(id, s));
+                        },
+                    )
                     .await
                 }
                 Err(e) => Err(e),
@@ -527,7 +565,12 @@ impl Panel {
         self.close_models(cx);
         self.notice.clear();
         if self.page != page {
+            self.playback = None;
             self.stop_request();
+            self.voice_editor = None;
+            if page == Page::Speech {
+                self.open_speech(w, cx);
+            }
         }
         self.page = page;
         if let Some(ed) = &self.editor {
@@ -593,6 +636,7 @@ impl Panel {
                     (Some(Page::Library), Glyph::Library, "我的词典"),
                     (Some(Page::General), Glyph::Settings, "常规设置"),
                     (Some(Page::Services), Glyph::Translate, "翻译服务"),
+                    (Some(Page::Speech), Glyph::Speaker, "语音服务"),
                 ]
                 .map(|(dest, g, label)| {
                     let selected = dest == Some(self.page);
@@ -632,6 +676,12 @@ impl Panel {
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             );
         let (title, subview, content, id) = match self.page {
+            Page::Speech => (
+                div().child("语音服务"),
+                false,
+                self.speech_settings(cx),
+                "speech-page",
+            ),
             Page::General => (
                 div().child("常规设置"),
                 false,
@@ -651,7 +701,7 @@ impl Panel {
                 "providers-page",
             ),
             Page::Library => (
-                div().child(self.library_title()),
+                div().truncate().child(self.library_title()),
                 self.browser.is_some(),
                 self.shelf(cx),
                 if self.browser.is_some() {
@@ -673,10 +723,12 @@ impl Panel {
                 row()
                     .h_full()
                     .flex_1()
+                    .min_w_0()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(21.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
@@ -892,6 +944,7 @@ impl Render for Panel {
                     && !p.context.read(cx).is_composing()
                     && !p.filtering_with_ime(cx)
                     && !p.editor.as_ref().is_some_and(|ed| ed.composing(cx))
+                    && !p.voice_editor.as_ref().is_some_and(|ed| ed.composing(cx))
                 {
                     p.escape(w, cx);
                     w.prevent_default();

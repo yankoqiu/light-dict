@@ -8,7 +8,7 @@ impl Panel {
         if self.original.is_empty()
             || (self.entries.is_empty()
                 && !self.busy
-                && self.analysis.is_empty()
+                && self.analysis.is_none()
                 && self.focus.is_none())
         {
             return body;
@@ -17,8 +17,7 @@ impl Panel {
         if let Some(entry) = self.current_entry() {
             results = results.child(self.word(entry, cx));
         }
-        if self.entries.is_empty() || self.focus.is_some() || !self.analysis.is_empty() || self.busy
-        {
+        if self.entries.is_empty() || self.focus.is_some() || self.analysis.is_some() || self.busy {
             results = results.child(self.results(cx));
         }
         body.child(appear(
@@ -28,7 +27,6 @@ impl Panel {
         ))
     }
     fn results(&self, cx: &Context<Self>) -> Div {
-        let c = palette(cx);
         let mut out = column();
         if let Some(word) = &self.focus {
             let word = word.clone();
@@ -58,16 +56,8 @@ impl Panel {
                     },
                 ));
         }
-        if !self.analysis.is_empty() {
-            out = out.child(
-                column()
-                    .id("analysis-text")
-                    .p_3()
-                    .bg(rgb(c.soft))
-                    .rounded_md()
-                    .child(small(cx, "AI 生成 · 内容可能有误"))
-                    .child(Label::new(self.analysis.clone()).selectable(true)),
-            );
+        if let Some(analysis) = &self.analysis {
+            out = out.child(self.analysis_card(analysis, cx));
         }
         out.when(self.busy, |s| {
             s.child(row().child(small(cx, "正在处理…")).child(button(

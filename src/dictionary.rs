@@ -1,3 +1,5 @@
+mod article;
+pub use article::Sense;
 pub(crate) mod mdict;
 mod reverse;
 
@@ -23,11 +25,12 @@ pub fn installed_path() -> Result<Option<PathBuf>> {
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub original: String,
-    pub book: &'static str,
+    pub book: String,
     pub word: String,
     pub relation: String,
     pub pos: String,
     pub senses: String,
+    pub readings: Vec<Sense>,
     pub uk: Option<String>,
     pub us: Option<String>,
     pub variants: String,
@@ -41,7 +44,7 @@ pub struct Phrase {
     pub meaning: String,
 }
 
-pub struct Dictionary(Connection, bool);
+pub struct Dictionary(Connection, bool, bool);
 
 pub fn normalize(text: &str) -> String {
     text.split_whitespace()
@@ -139,7 +142,13 @@ impl Dictionary {
         )
         .map_err(|_| BAD)?;
         let pictures = db.table_exists(None, "illustration").map_err(|_| BAD)?;
-        Ok(Self(db, pictures))
+        let articles = db.table_exists(None, "mdx_article").map_err(|_| BAD)?;
+        Ok(Self(db, pictures, articles))
+    }
+    pub(crate) fn personal_name(&self) -> Result<String> {
+        self.0
+            .query_row("SELECT name FROM personal_dictionary", [], |row| row.get(0))
+            .map_err(|_| BAD)
     }
     pub fn count(&self) -> Result<usize> {
         // The importer assigns contiguous row IDs and dictionaries are immutable.
@@ -232,7 +241,7 @@ impl Dictionary {
                 r.get(4)?,
                 Entry {
                     original: text.to_owned(),
-                    book: "",
+                    book: String::new(),
                     phrase: None,
                     illustration: if self.1 {
                         self.0
@@ -249,6 +258,19 @@ impl Dictionary {
                     relation: r.get(1)?,
                     pos: r.get(2)?,
                     senses: r.get(3)?,
+                    readings: if self.2 {
+                        self.0
+                            .query_row(
+                                "SELECT data FROM mdx_article WHERE entry_id=?1",
+                                [r.get::<_, i64>(8)?],
+                                |row| row.get::<_, String>(0),
+                            )
+                            .optional()?
+                            .and_then(|s| serde_json::from_str(&s).ok())
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    },
                     uk: r.get(5)?,
                     us: r.get(6)?,
                     variants: r.get(7)?,

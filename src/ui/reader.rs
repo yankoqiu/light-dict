@@ -98,19 +98,21 @@ impl Panel {
         self.reader.reset();
         self.reader.active = true;
         self.transition += 1;
-        self.expanded = false;
+        self.definition_view = DefinitionView::Brief;
     }
     pub(crate) fn dismiss_word(&mut self, cx: &mut Context<Self>) -> bool {
         if self.editor.is_some() || self.reader.lookup.take().is_none() {
             return false;
         }
+        self.playback = None;
         self.reader.clear_hover();
         self.reader.scroll.set_offset(self.reader.before_lookup);
-        self.expanded = false;
+        self.definition_view = DefinitionView::Brief;
         cx.notify();
         true
     }
     fn find_in_sentence(&mut self, mark: Mark, cx: &App) {
+        self.playback = None;
         let text = match mark.side {
             Side::Original => self
                 .input
@@ -128,7 +130,7 @@ impl Panel {
         }
         self.reader.clear_hover();
         self.reader.selection = None;
-        self.expanded = false;
+        self.definition_view = DefinitionView::Brief;
         self.reader.sequence = self.reader.sequence.wrapping_add(1);
         let id = self.reader.sequence;
         self.reader.lookup = Some(Lookup {
@@ -141,14 +143,13 @@ impl Panel {
         self.reader.scroll.scroll_to_bottom();
         let tx = self.updates.clone();
         let services = self.services.clone();
-        let need_voices = self.voices.is_empty();
+        if self.voices.is_none() {
+            self.refresh_voices();
+        }
         std::thread::spawn(move || {
             // A word click is always offline, independently of a streaming translation.
             let result = services.lookup(&word, Source::Pick);
             let _ = tx.send_blocking(Update::Word(id, result));
-            if need_voices {
-                let _ = tx.send_blocking(Update::Voices(native::voices()));
-            }
         });
     }
     pub(super) fn copy_selection(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
@@ -427,7 +428,12 @@ impl Panel {
                             .child(entry.map_or(&lookup.word, |e| &e.word).clone()),
                     )
                     .when_some(entry, |s, e| {
-                        s.child(small(cx, e.book).text_color(rgb(c.accent)))
+                        s.child(
+                            small(cx, e.book.clone())
+                                .max_w(px(160.))
+                                .truncate()
+                                .text_color(rgb(c.accent)),
+                        )
                     })
                     .when(many, |s| {
                         s.child(action(
@@ -436,7 +442,8 @@ impl Panel {
                             "上一条",
                             cx,
                             |p, _, _| {
-                                p.expanded = false;
+                                p.definition_view = DefinitionView::Brief;
+                                p.playback = None;
                                 p.reader.cycle(-1)
                             },
                         ))
@@ -450,7 +457,8 @@ impl Panel {
                             "下一条",
                             cx,
                             |p, _, _| {
-                                p.expanded = false;
+                                p.definition_view = DefinitionView::Brief;
+                                p.playback = None;
                                 p.reader.cycle(1)
                             },
                         ))
@@ -496,34 +504,6 @@ impl Panel {
         panel
     }
 
-    fn speak_sentence(&mut self) {
-        let speak_original = self
-            .direction
-            .unwrap_or_else(|| query::direction(&self.original))
-            == Direction::EnZh;
-        let text = if speak_original {
-            &self.original
-        } else {
-            &self.translation
-        }
-        .clone();
-        if text.is_empty() {
-            return;
-        }
-        let accents = self.config.accents();
-        let accent = accents
-            .iter()
-            .copied()
-            .find(|a| a.available(&self.voices))
-            .unwrap_or(accents[0]);
-        let tx = self.updates.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = native::speak(&text, accent) {
-                let _ = tx.send_blocking(Update::Alert(e));
-            }
-        });
-    }
-
     fn query_footer(&self, compact: bool, cx: &Context<Self>) -> Div {
         let c = palette(cx);
         let detail = self.reader.lookup.is_some();
@@ -565,23 +545,12 @@ impl Panel {
                     && (self.restore_lines.is_some() || self.input.read(cx).value().contains('\n')),
                 |row| row.child(self.line_action(cx)),
             )
+            .when(self.reader.active && !self.original.is_empty(), |v| {
+                v.child(self.sentence_audio(false, compact, cx))
+            })
             .when(
-                self.reader.active
-                    && (!self.translation.is_empty()
-                        || !self.original.is_empty()
-                            && self
-                                .direction
-                                .unwrap_or_else(|| query::direction(&self.original))
-                                == Direction::EnZh),
-                |v| {
-                    v.child(action(
-                        "speak",
-                        Glyph::Speaker,
-                        "朗读英文",
-                        cx,
-                        |p, _, _| p.speak_sentence(),
-                    ))
-                },
+                self.reader.active && !self.translation.is_empty() && !self.streaming,
+                |v| v.child(self.sentence_audio(true, compact, cx)),
             )
             .when(!self.translation.is_empty() && !self.streaming, |v| {
                 v.child(action(
@@ -724,21 +693,8 @@ impl Panel {
                 ),
             );
         }
-        if !self.analysis.is_empty() {
-            text = text.child(
-                column()
-                    .id("sentence-explanation")
-                    .gap_1()
-                    .rounded_lg()
-                    .bg(rgb(c.wash))
-                    .p_3()
-                    .child(small(cx, "学习解析 · AI 生成").text_color(rgb(c.accent)))
-                    .child(
-                        Label::new(self.analysis.clone())
-                            .selectable(true)
-                            .line_height(px(22.)),
-                    ),
-            );
+        if let Some(analysis) = &self.analysis {
+            text = text.child(self.analysis_card(analysis, cx));
         }
         text
     }
@@ -795,6 +751,20 @@ impl Panel {
         }
         let (original, translation) = if matches!(page, 25 | 26) {
             ("how are you?", "你好吗？")
+        } else if page == 51 {
+            let reply = Reply::parse(Action::Explain, serde_json::json!({
+                "phraseEn": "handle this",
+                "phrase": "处理这件事。这里的 this 指上文提到的情况。",
+                "grammarTitle": "现在进行时的疑问句",
+                "grammar": "用 How 提问时，把 are 放在主语 people 前面。are handling 表示正在应对，强调目前的做法。",
+                "exampleEn": "How are teams handling the new policy?",
+                "exampleZh": "各个团队是如何应对新政策的？"
+            }).to_string()).unwrap();
+            let Reply::Analysis(analysis) = reply else {
+                unreachable!()
+            };
+            self.analysis = Some(analysis);
+            ("How are people handling this?", "人们是如何处理这件事的？")
         } else if page == 28 {
             (
                 "New user registration has reopened following a security incident that has been resolved.",

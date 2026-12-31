@@ -1,0 +1,36 @@
+{
+  "books": {
+    "oxford": {
+      "edition": "第 9 版 · 含配套插图",
+      "format": "zip",
+      "file": {
+        "url": "https://downloads.freemdict.com/Recommend/%E7%89%9B%E6%B4%A5%E9%AB%98%E9%98%B6%E8%8B%B1%E6%B1%89%E5%8F%8C%E8%A7%A3%E8%AF%8D%E5%85%B8%EF%BC%88%E7%AC%AC9%E7%89%88%EF%BC%89-%20%E5%B8%A6%E9%AB%98%E6%B8%85%E7%89%88%E5%9B%BE%E7%89%87.zip",
+        "bytes": 197676070,
+        "sha256": "5c690a35839d21d8c28a99cbce7980314d49400a04d2ddc67de0d1200d194c56"
+      }
+    },
+    "merriam-webster": {
+      "edition": "高阶双解 · 含配套插图",
+      "format": "mdx",
+      "file": {
+        "url": "https://downloads.freemdict.com/%E5%B0%9A%E6%9C%AA%E6%95%B4%E7%90%86/%E9%9F%A6%E6%B0%8F%E5%8F%8C%E8%A7%A3/%E9%9F%A6%E6%B0%8F%E9%AB%98%E9%98%B6%E8%8B%B1%E6%B1%89%E5%8F%8C%E8%A7%A3%E8%AF%8D%E5%85%B8.mdx",
+        "bytes": 23808176,
+        "sha256": "92d94db9cf7255bd4e639a77a0cc23c7b90a3eaecc41fb8bf0319243d0659cc0"
+      },
+      "images": {
+        "url": "https://downloads.freemdict.com/%E5%B0%9A%E6%9C%AA%E6%95%B4%E7%90%86/%E9%9F%A6%E6%B0%8F%E5%8F%8C%E8%A7%A3/%E9%9F%A6%E6%B0%8F%E9%AB%98%E9%98%B6%E8%8B%B1%E6%B1%89%E5%8F%8C%E8%A7%A3%E8%AF%8D%E5%85%B8.mdd",
+        "bytes": 180459542,
+        "sha256": "0a60c6e0623db740157697a9445d819484d2acc0d071fbc8a50586ddfe9170d4"
+      }
+    },
+    "cambridge": {
+      "edition": "高阶第 3 版 · 简体",
+      "format": "mdx",
+      "file": {
+        "url": "https://downloads.freemdict.com/100G_Super_Big_Collection/%E8%8B%B1%E8%AF%AD/%E6%99%AE%E9%80%9A%E8%AF%8D%E5%85%B8/%5B%E8%8B%B1-%E6%B1%89%5D/%5B%E8%8B%B1-%E6%B1%89%5D%20%E5%89%91%E6%A1%A5%E9%AB%98%E9%98%B6%E8%8B%B1%E6%B1%89%E5%8F%8C%E8%A7%A3%E8%AF%8D%E5%85%B8%EF%BC%88%E7%AC%AC3%E7%89%88%EF%BC%897.3%E6%9C%80%E5%90%8E%E6%9B%B4%E6%96%B0/%5B%E8%8B%B1-%E6%B1%89%5D%20%E5%89%91%E6%A1%A5%E9%AB%98%E9%98%B6%E8%8B%B1%E6%B1%89%E5%8F%8C%E8%A7%A3%E8%AF%8D%E5%85%B8%EF%BC%88%E7%AC%AC3%E7%89%88%E7%AE%80%E4%BD%93%E7%89%88%EF%BC%897.3%E6%9C%80%E5%90%8E%E6%9B%B4%E6%96%B0.mdx",
+        "bytes": 10033411,
+        "sha256": "240917c7e54b78aa47b8735f5f676125769d34345716099fd864b7ecbf0e253e"
+      }
+    }
+  }
+}

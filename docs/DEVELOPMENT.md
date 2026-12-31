@@ -14,7 +14,7 @@
 - 图标源文件为 `assets/light-dict.svg`。修改后运行 `cargo run --locked --example icons` 重新生成应用图标、托盘像素、窗口标志和 MSIX 资源。Windows 构建将资源号 1 嵌入 EXE，macOS 打包脚本从 PNG 生成 ICNS。
 - 运行 `cargo test --locked --no-default-features --tests` 可只测共享逻辑。桌面验证使用下文完整命令。可选的 `cargo run --locked --features visual-tests -- --smoke-test` 使用 GPUI 渲染固定示例，输出 `target/preview-0.png` 至 `target/preview-42.png` 及第 45 至 50 号预览。前 11 张依次为搜索、点词、常规设置、翻译服务、双口音结果、快捷键录制、单口音结果、词典列表、词条浏览、服务表单和字段校验。第 11 至 15 号展示 morning、light、hello、translate 和 saw 的词卡。第 16 至 18 号依次展示未命中、展开释义与切换词条。第 19 至 23 号依次展示短句、长句、多行编辑、悬停高亮和句内查词。第 24 至 27 号依次展示单词 how、短句翻译、直接按键编辑原文和长句输入。第 28 至 30 号展示共用的查词与翻译窗口、悬停时的标题栏和方向菜单。第 31 至 36 号显示深色下的译文、词卡、设置、服务列表、词典和表单。第 37 至 38 号展示主题色切换及自定义选色器。第 39 号检查悬浮提示出现前后下方控件位置不变。第 40 至 42 号用模拟模型列表验证选择、回填和筛选，覆盖方向键、回车、Esc 和鼠标点选。测试会通过右上角设置入口检查跟随系统、深色、滑杆预览和按 Esc 返回。Windows 运行 `cargo test --locked --lib capture_preview -- --ignored` 可在隐藏窗口中测试框选并生成第 43、44 号模拟画面。第 45 至 49 号由 GPUI 视觉测试生成，依次展示识别中、保留换行、合并换行、深色译文和窄窗口识别失败。第 50 号用框选位置打开短句卡，核对流式翻译期间及完成后底栏、布局和实际客户区高度。Windows 还会向测试窗口发送 WM_NCHITTEST，检查标题栏空白处能否拖动及按钮是否独立接收点击。测试覆盖 Esc 按键与鼠标点击退出、可编辑原文的悬停高亮和 Alt 点词，以及未改动原文时按 Enter 保留译文。原文与译文使用固定样例，不调用翻译服务。设置环境变量 `LIGHTDICT_PREVIEW_DB` 为已导入的 ECDICT 数据库路径（如 `target/release/dict.sqlite`），即可用实际词典只读渲染第 11 至 14 号预览、第 24 号查词预览和句内查词。模拟按键只发给测试窗口，使用内存配置，不读取桌面画面。
 - `cargo test --locked --no-default-features --test catalog -- --ignored --nocapture` 会联网下载七部公开词典，在临时目录安装、查询并重新打开。测试要求主下载来源可用。下载清单和校验值见 `src/catalog.rs` 和 `data/releases.json`，数据来源见[词典说明](../data/SOURCES.md)。
-- `cargo test --locked --no-default-features --lib live_release_fallback -- --ignored --nocapture` 会联网下载两版 WordNet，再模拟数据库校验失败与附件缺失，逐表比对上游重建结果和发布包。两项联网测试默认跳过。
+- `cargo test --locked --no-default-features --lib live_release_fallback -- --ignored --nocapture` 会联网下载两版 WordNet，再模拟数据库校验失败与附件缺失，逐表比对上游重建结果和发布包。只检查历史版韦氏时，将测试名换为 `live_webster_fallback`，同时核对许可和词头数。联网测试默认跳过。
 - 更新词典发布包时，先在 [light-dict-data](https://github.com/yankoqiu/light-dict-data) 构建和发布新版本，核验来源与附件后，将该版本的 `manifest.json` 同步到 `data/releases.json`，按需同步备用源、测试和来源说明，运行上述测试。客户端只使用随应用编译的清单，旧版本不会自动切到新包。
 
 ## 1. 开发环境与进程
@@ -105,6 +105,10 @@ start 在运行时内调度任务并立即返回。取消标志初值 false。�
 每次提交分配新 id，保存不可变的服务配置快照。关闭窗口、发起新查询或改换服务时先令旧 id 失效，随后请求停止并取消底层 I/O。只显示当前 id 的 Delta。Done 携带最终完整结果，替换预览，不能二次追加。每次调用只能产生一个终态，迟到事件直接丢弃。点击窗口外保留原查询和进行中的翻译。句内查词直接按排版后的 UTF-8 偏移取词，使用独立序号丢弃迟到的离线查词结果。关闭应用先停止并回收后台任务，再销毁 UI。
 
 ## 3. 词库、口音和降级
+
+只检查语音页面时，在设置了环境变量 `LIGHTDICT_PREVIEW_VOICES=1` 的进程中运行 `cargo run --locked --features visual-tests -- --smoke-test`，生成第 53 到 56 号预览。分别显示系统、Kokoro 下载前后和自定义 API。预览使用临时设置，无需密钥。
+
+本地回环及下载取消测试用 `cargo test --locked --no-default-features --test voice_api --test voice_pack`。仅显式运行 `--test voice_pack live_voice_pack -- --ignored` 时下载约 136 MB 至临时目录。Windows 上验证后台进程时，设置 `LIGHTDICT_TEST_PROGRAM` 指向已构建的轻词可执行文件，`LIGHTDICT_TEST_VOICES` 指向已安装并校验过的模型目录，运行 `cargo test --release --locked --lib offline_speech_muted -- --ignored --nocapture`。该测试只检查返回的音频数据，不播放。
 
 以 [ECDICT](https://github.com/skywind3000/ECDICT) 为候选基础词库。导入 word、translation、pos、exchange 等字段，保留原始词性和多义项。其 phonetic 字段以英式为主，不足以保证两套 IPA。单独核实双音标来源，未知口音不标成英式或美式。
 

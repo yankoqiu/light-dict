@@ -2,9 +2,10 @@ use light_dict::{
     Result,
     budget::{Ledger, Limit, Unit},
     credentials::Secrets,
-    http::{execute, test_service},
+    http::{execute, execute_structured, test_service},
+    learning::{Analysis, Reply},
     settings::{Kind, Profile},
-    translator::{Direction, Jobs, Request},
+    translator::{Action, Direction, Jobs, Request},
 };
 use std::{
     io::{Read, Write},
@@ -158,6 +159,44 @@ async fn service_test_requires_a_valid_translation() {
         );
         server.join().unwrap();
     }
+}
+
+#[tokio::test]
+async fn learning_reply_reaches_the_panel_as_sections() {
+    let (mut p, listener) = local();
+    p.stream = true;
+    let server = serve(
+        listener,
+        concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            r#"{"choices":[{"message":{"content":"{\"phraseEn\":\"give up\",\"phrase\":\"放弃\",\"grammar\":\"后接动名词。\",\"exampleEn\":\"Don't give up reading.\",\"exampleZh\":\"别放弃阅读。\"}"}}]}"#,
+        ),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut jobs = Jobs::default();
+    let mut r = request();
+    r.action = Action::Explain;
+    let result = execute_structured(
+        &p,
+        &r,
+        &NoSecrets,
+        &Ledger::new(dir.path()),
+        jobs.begin().1,
+        |_| panic!("unexpected delta"),
+    )
+    .await
+    .unwrap();
+    server.join().unwrap();
+    let Reply::Analysis(Analysis::Lesson {
+        phrase: Some(phrase),
+        example_zh,
+        ..
+    }) = result
+    else {
+        panic!("expected a lesson")
+    };
+    assert_eq!(phrase.title, "give up");
+    assert_eq!(example_zh, "别放弃阅读。");
 }
 
 #[tokio::test]

@@ -8,17 +8,17 @@ fn main() -> Result<(), &'static str> {
         let source = args.next().ok_or(USAGE)?;
         let book = IMPORTS
             .into_iter()
-            .find(|b| source == b.id())
+            .find(|b| source == b.id().as_ref())
             .ok_or(USAGE)?;
         let path = PathBuf::from(args.next().ok_or(USAGE)?);
         if args.next().is_some() {
             return Err(USAGE);
         }
         let mut library = Library::open(light_dict::data_dir()?.join("dictionaries"), None)?;
-        library.import_file(book, &path)?;
+        let book = library.import_file(book, &path)?;
         println!(
             "已导入 {}，共 {} 个词条",
-            book.name(),
+            library.name(book),
             library.database(book)?.count()?
         );
         return Ok(());

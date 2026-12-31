@@ -1,5 +1,7 @@
+use super::audio::Track;
 use super::*;
 use light_dict::dictionary::split_label;
+mod article;
 
 fn short(text: &str, limit: usize) -> String {
     let mut width = 0;
@@ -20,7 +22,7 @@ fn short(text: &str, limit: usize) -> String {
     text.to_string()
 }
 fn punctuate(text: &str) -> String {
-    if text.contains(query::is_han) {
+    if text.contains(query::is_han) && !text.chars().any(|ch| ch.is_ascii_alphabetic()) {
         text.replace(", ", "；").replace("; ", "；")
     } else {
         text.into()
@@ -35,13 +37,42 @@ impl Panel {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let c = palette(cx);
-        let (label, ipa, hint, missing) = match accent {
-            Accent::Us => ("US", e.us.as_deref(), "播放美式发音", "系统未安装美式语音"),
-            Accent::Uk => ("UK", e.uk.as_deref(), "播放英式发音", "系统未安装英式语音"),
+        let (label, ipa) = match accent {
+            Accent::Us => ("US", e.us.as_deref()),
+            Accent::Uk => ("UK", e.uk.as_deref()),
         };
-        let enabled = accent.available(&self.voices);
+        let voice = Voice::English(accent);
+        let track = Track::Word(accent);
+        let (glyph, color, hint) = if self.playing(track) {
+            (Glyph::Stop, c.accent, "停止朗读".to_owned())
+        } else if self.missing_voice(voice) {
+            (
+                Glyph::Download,
+                c.muted,
+                format!("{}，点击打开系统设置", voice.missing()),
+            )
+        } else {
+            (
+                Glyph::Speaker,
+                c.icon,
+                format!(
+                    "播放{}发音 · {}",
+                    voice.label(),
+                    self.voice_provider().label()
+                ),
+            )
+        };
         let word = e.word.clone();
-        let phonetic = ipa.map_or_else(|| "暂无音标".to_owned(), |s| format!("/{s}/"));
+        let phonetic = ipa.filter(|s| !s.is_empty()).map_or_else(
+            || {
+                if self.missing_voice(voice) {
+                    "添加语音".to_owned()
+                } else {
+                    "朗读".to_owned()
+                }
+            },
+            |s| format!("/{s}/"),
+        );
         let pill = |text: String| {
             row()
                 .gap_1()
@@ -57,10 +88,7 @@ impl Panel {
             .id(label)
             .gap(px(4.))
             .max_w_full()
-            .tooltip(move |w, cx| {
-                gpui_component::tooltip::Tooltip::new(if enabled { hint } else { missing })
-                    .build(w, cx)
-            })
+            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(hint.clone()).build(w, cx))
             .child(
                 pill(label.to_owned())
                     .px_1p5()
@@ -71,31 +99,20 @@ impl Panel {
             .child(
                 pill(phonetic)
                     .min_w_0()
-                    .when(enabled, |v| v.hover(move |s| s.bg(rgb(c.tint))))
-                    .child(icon(
-                        if enabled {
-                            Glyph::Speaker
-                        } else {
-                            Glyph::Silent
-                        },
-                        14.,
-                        if enabled { c.icon } else { c.faint },
-                    )),
+                    .hover(move |s| s.bg(rgb(c.tint)))
+                    .child(icon(glyph, 14., color)),
             )
-            .when(enabled, |v| {
-                v.cursor_pointer().on_click(cx.listener(move |p, _, _, _| {
-                    let word = word.clone();
-                    let tx = p.updates.clone();
-                    std::thread::spawn(move || {
-                        if let Err(e) = native::speak(&word, accent) {
-                            let _ = tx.send_blocking(Update::Alert(e));
-                        }
-                    });
-                }))
-            })
+            .cursor_pointer()
+            .on_click(cx.listener(move |p, _, _, cx| {
+                p.play(track, voice, word.clone(), cx);
+            }))
     }
 
     pub(super) fn definitions(&self, e: &Entry, cx: &Context<Self>) -> Div {
+        if !e.readings.is_empty() {
+            return self.article(e, cx);
+        }
+        let expanded = self.definition_view != DefinitionView::Brief;
         let c = palette(cx);
         let mut block = column().gap_2().mt_0p5();
         let mut more = false;
@@ -108,7 +125,7 @@ impl Panel {
             .filter(|l| !l.is_empty())
             .enumerate()
         {
-            if !self.expanded && i >= 3 {
+            if !expanded && i >= 3 {
                 more = true;
                 break;
             }
@@ -123,7 +140,7 @@ impl Panel {
                 (false, false) => 56,
                 (false, true) => 70,
             };
-            let text = if self.expanded {
+            let text = if expanded {
                 full.clone()
             } else {
                 short(&full, limit)
@@ -163,7 +180,7 @@ impl Panel {
         }
         if let Some(bytes) = &e.illustration {
             more = true;
-            if self.expanded {
+            if expanded {
                 let photo = Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone()));
                 block = block.child(
                     img(photo)
@@ -173,31 +190,28 @@ impl Panel {
                 );
             }
         }
-        block.when(more || self.expanded, |v| {
+        block.when(more || expanded, |v| {
             v.child(
                 row().child(
-                    small(
-                        cx,
-                        if self.expanded {
-                            "收起"
-                        } else {
-                            "展开全部"
-                        },
-                    )
-                    .id("show-senses")
-                    .text_color(rgb(c.accent))
-                    .cursor_pointer()
-                    .hover(|s| s.underline())
-                    .on_click(cx.listener(|p, _, _, cx| {
-                        p.toggle_definitions();
-                        cx.notify()
-                    })),
+                    small(cx, if expanded { "收起" } else { "展开全部" })
+                        .id("show-senses")
+                        .text_color(rgb(c.accent))
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .on_click(cx.listener(|p, _, _, cx| {
+                            p.toggle_definitions();
+                            cx.notify()
+                        })),
                 ),
             )
         })
     }
     pub(crate) fn toggle_definitions(&mut self) {
-        self.expanded = !self.expanded;
+        self.definition_view = if self.definition_view == DefinitionView::Brief {
+            DefinitionView::Details
+        } else {
+            DefinitionView::Brief
+        };
     }
     fn context_for_word(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.entries.get(self.selected) else {
@@ -209,7 +223,7 @@ impl Panel {
             self.input.update(cx, |s, cx| s.focus(w, cx));
         } else {
             self.focus = Some(word);
-            self.analysis.clear();
+            self.analysis = None;
             self.context.update(cx, |s, cx| {
                 s.set_value("", w, cx);
                 s.focus(w, cx);
@@ -220,12 +234,13 @@ impl Panel {
         if self.entries.is_empty() {
             return;
         }
+        self.playback = None;
         self.transition += 1;
         self.selected =
             (self.selected as isize + direction).rem_euclid(self.entries.len() as isize) as usize;
-        self.expanded = false;
+        self.definition_view = DefinitionView::Brief;
         self.focus = None;
-        self.analysis.clear();
+        self.analysis = None;
         self.notice.clear();
         self.stop_request();
     }
@@ -316,9 +331,9 @@ impl Panel {
                             .text_ellipsis()
                             .text_size(px(11.))
                             .child(if self.notice == "已复制" {
-                                "已复制"
+                                "已复制".to_owned()
                             } else {
-                                e.book
+                                e.book.clone()
                             }),
                     )
                     .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("我的词典").build(w, cx))

@@ -1,5 +1,6 @@
 //! Local MDict imports. Only plain text and re-encoded raster illustrations
 //! enter the index. Never follow document URLs or write resource names to disk.
+use super::article::Article;
 use super::{BAD, finish_index, index_terms, normalize};
 use crate::Result;
 use html5ever::tokenizer::{
@@ -32,7 +33,8 @@ fn resource_key(path: &str) -> Option<String> {
 struct Definition {
     text: String,
     image: Option<String>,
-    skip: Option<String>,
+    skip: Option<(String, usize)>,
+    article: Article,
 }
 
 impl TokenSink for Definition {
@@ -41,19 +43,44 @@ impl TokenSink for Definition {
         match token {
             TagToken(tag) => {
                 let name = tag.name.as_ref();
-                if let Some(skip) = self.skip.as_deref() {
-                    if tag.kind == EndTag && name == skip {
-                        self.skip = None;
+                let start = tag.kind == StartTag;
+                let class = tag
+                    .attrs
+                    .iter()
+                    .find(|a| a.name.local.as_ref() == "class")
+                    .map_or("", |a| a.value.as_ref());
+                if let Some((skip, depth)) = &mut self.skip {
+                    if name == skip {
+                        if start && !tag.self_closing {
+                            *depth += 1;
+                        } else if tag.kind == EndTag {
+                            if *depth == 0 {
+                                self.skip = None;
+                            } else {
+                                *depth -= 1;
+                            }
+                        }
                     }
-                } else if tag.kind == StartTag
-                    && matches!(
-                        name,
-                        "script" | "style" | "head" | "iframe" | "template" | "svg"
-                    )
-                    && !tag.self_closing
+                    return TokenSinkResult::Continue;
+                }
+                if start
+                    && (self.article.hide(name, class)
+                        || matches!(
+                            name,
+                            "script" | "style" | "head" | "iframe" | "template" | "svg"
+                        ))
                 {
-                    self.skip = Some(name.to_owned());
-                } else if name == "img" && self.image.is_none() {
+                    if !tag.self_closing
+                        && !matches!(name, "img" | "br" | "hr" | "input" | "link" | "meta")
+                    {
+                        self.skip = Some((name.to_owned(), 0));
+                    }
+                    return TokenSinkResult::Continue;
+                }
+                if self.article.tag(name, class, start) {
+                    self.text.push('\n');
+                }
+                if name == "img" && self.image.is_none() {
                     self.image = tag
                         .attrs
                         .iter()
@@ -61,7 +88,9 @@ impl TokenSink for Definition {
                         .and_then(|a| resource_key(&a.value));
                 } else if matches!(
                     name,
-                    "br" | "li"
+                    "br" | "xhtml:br"
+                        | "xhtml:li"
+                        | "li"
                         | "p"
                         | "div"
                         | "tr"
@@ -78,7 +107,10 @@ impl TokenSink for Definition {
                     self.text.push(' ');
                 }
             }
-            CharacterTokens(chunk) if self.skip.is_none() => self.text.push_str(&chunk),
+            CharacterTokens(chunk) if self.skip.is_none() => {
+                self.article.text(&chunk);
+                self.text.push_str(&chunk)
+            }
             _ => {}
         }
         TokenSinkResult::Continue
@@ -88,7 +120,13 @@ impl TokenSink for Definition {
 fn definition(raw: &str) -> Definition {
     let mut input = BufferQueue::default();
     input.push_back(raw.trim_matches(['\u{feff}', '\0']).into());
-    let mut tokenizer = Tokenizer::new(Definition::default(), Default::default());
+    let mut tokenizer = Tokenizer::new(
+        Definition {
+            article: Article::new(raw),
+            ..Default::default()
+        },
+        Default::default(),
+    );
     let _ = tokenizer.feed(&mut input);
     tokenizer.end();
     let mut body = tokenizer.sink;
@@ -99,6 +137,7 @@ fn definition(raw: &str) -> Definition {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
+    body.article.finish(&body.text);
     body
 }
 
@@ -177,7 +216,8 @@ pub(crate) fn import(
     tx.execute_batch(include_str!("../../data/schema.sql"))
         .map_err(|_| BAD)?;
     tx.execute_batch(
-        "CREATE TEMP TABLE alias(surface TEXT, target TEXT);
+        "CREATE TABLE mdx_article(entry_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TEMP TABLE alias(surface TEXT, target TEXT);
         CREATE TEMP TABLE picture(name TEXT, id INTEGER);
         CREATE TABLE license(notice TEXT)",
     )
@@ -194,6 +234,12 @@ pub(crate) fn import(
             .map_err(|_| BAD)?;
         let mut zh = tx
             .prepare("INSERT INTO zh_term VALUES(?1,?2)")
+            .map_err(|_| BAD)?;
+        let mut layout = tx
+            .prepare("INSERT INTO mdx_article VALUES(?1,?2)")
+            .map_err(|_| BAD)?;
+        let mut accent = tx
+            .prepare("INSERT INTO accent VALUES(?1,?2,?3,'MDX')")
             .map_err(|_| BAD)?;
         let mut alias = tx
             .prepare("INSERT INTO alias VALUES (?1,?2)")
@@ -225,6 +271,19 @@ pub(crate) fn import(
                 .execute(params![word, key, body.text])
                 .map_err(|_| BAD)?;
             let id = tx.last_insert_rowid();
+            if !body.article.senses.is_empty() {
+                layout
+                    .execute(params![
+                        id,
+                        serde_json::to_string(&body.article.senses).map_err(|_| BAD)?
+                    ])
+                    .map_err(|_| BAD)?;
+            }
+            for (locale, ipa) in ["en-GB", "en-US"].into_iter().zip(body.article.ipa) {
+                if let Some(ipa) = ipa {
+                    accent.execute(params![id, locale, ipa]).map_err(|_| BAD)?;
+                }
+            }
             index_terms(&mut zh, &body.text, id)?;
             if mdd.is_some()
                 && let Some(name) = body.image
