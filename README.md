@@ -26,6 +26,8 @@
   <img src="docs/images/library.webp" width="620" alt="我的词典页面，可下载 ECDICT 和两版 WordNet，也可浏览或停用已安装的词典">
 </p>
 
+**已有英汉双解词典？** 在「我的词典 → 自备词典」选择牛津高阶、韦氏高阶或剑桥，点击「导入」，打开你有权使用的 MDX 或 CSV 文件。同名 MDD 可以提供词条插图。轻词不附带这些出版社的词典正文。也可以先用[轻词原创示例](https://github.com/yankoqiu/light-dict-data/tree/main/samples)试试导入。
+
 ## 图片里的字也能查
 
 按 Windows 的 `Alt + A` 或 Mac 的 `⌃ ⇧ A`，拖框选中图片或扫描版 PDF 里的文字。识别后可以直接改字、合并换行。开启整句翻译后，译文就显示在原文下方。

@@ -1,6 +1,6 @@
 use light_dict::catalog::{IMPORTS, Library};
 use std::{env, fs, path::PathBuf};
-const USAGE: &str = "import <ecdict.csv> [dict.sqlite [en_UK.txt en_US.txt]] 或 import --source <cambridge|oxford|merriam-webster> <file.csv>";
+const USAGE: &str = "import <ecdict.csv> [dict.sqlite [en_UK.txt en_US.txt]] 或 import --source <cambridge|oxford|merriam-webster|user-dictionary> <file.mdx|file.csv>";
 fn main() -> Result<(), &'static str> {
     let mut args = env::args_os().skip(1);
     let first = args.next().ok_or(USAGE)?;
@@ -10,13 +10,12 @@ fn main() -> Result<(), &'static str> {
             .into_iter()
             .find(|b| source == b.id())
             .ok_or(USAGE)?;
-        let csv = args.next().ok_or(USAGE)?;
+        let path = PathBuf::from(args.next().ok_or(USAGE)?);
         if args.next().is_some() {
             return Err(USAGE);
         }
-        let file = fs::File::open(csv).map_err(|_| "无法打开 CSV")?;
         let mut library = Library::open(light_dict::data_dir()?.join("dictionaries"), None)?;
-        library.import_csv(book, file)?;
+        library.import_file(book, &path)?;
         println!(
             "已导入 {}，共 {} 个词条",
             book.name(),

@@ -161,6 +161,18 @@ impl Panel {
                     ),
             );
         }
+        if let Some(bytes) = &e.illustration {
+            more = true;
+            if self.expanded {
+                let photo = Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone()));
+                block = block.child(
+                    img(photo)
+                        .w_full()
+                        .h(px(140.))
+                        .object_fit(ObjectFit::Contain),
+                );
+            }
+        }
         block.when(more || self.expanded, |v| {
             v.child(
                 row().child(

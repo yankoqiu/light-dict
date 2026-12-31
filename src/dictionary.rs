@@ -1,3 +1,4 @@
+pub(crate) mod mdict;
 mod reverse;
 
 use crate::Result;
@@ -31,6 +32,7 @@ pub struct Entry {
     pub us: Option<String>,
     pub variants: String,
     pub phrase: Option<Phrase>,
+    pub illustration: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,7 +41,7 @@ pub struct Phrase {
     pub meaning: String,
 }
 
-pub struct Dictionary(Connection);
+pub struct Dictionary(Connection, bool);
 
 pub fn normalize(text: &str) -> String {
     text.split_whitespace()
@@ -136,7 +138,8 @@ impl Dictionary {
             },
         )
         .map_err(|_| BAD)?;
-        Ok(Self(db))
+        let pictures = db.table_exists(None, "illustration").map_err(|_| BAD)?;
+        Ok(Self(db, pictures))
     }
     pub fn count(&self) -> Result<usize> {
         // The importer assigns contiguous row IDs and dictionaries are immutable.
@@ -219,7 +222,7 @@ impl Dictionary {
                 (SELECT ipa FROM accent WHERE entry_id = e.id AND locale = 'en-GB'),
                 (SELECT ipa FROM accent WHERE entry_id = e.id AND locale = 'en-US'),
                 COALESCE((SELECT group_concat(surface, ' / ') FROM form
-                          WHERE entry_id = e.id AND relation = '拼写变体'), '')
+                          WHERE entry_id = e.id AND relation = '拼写变体'), ''), e.id
             FROM hits JOIN entry e ON e.id = hits.id ORDER BY rank, e.id
         ",
             )
@@ -231,6 +234,17 @@ impl Dictionary {
                     original: text.to_owned(),
                     book: "",
                     phrase: None,
+                    illustration: if self.1 {
+                        self.0
+                            .query_row(
+                                "SELECT png FROM illustration WHERE entry_id=?1",
+                                [r.get::<_, i64>(8)?],
+                                |row| row.get(0),
+                            )
+                            .optional()?
+                    } else {
+                        None
+                    },
                     word: r.get(0)?,
                     relation: r.get(1)?,
                     pos: r.get(2)?,
@@ -354,12 +368,7 @@ fn fill(db: &mut Connection, input: impl Read, sample: bool) -> Result<()> {
                         .map_err(|_| BAD)?;
                 }
             }
-            for term in senses
-                .split(|c: char| !crate::query::is_han(c))
-                .filter(|t| !t.is_empty() && t.chars().count() <= 12)
-            {
-                zh.execute(params![term, id]).map_err(|_| BAD)?;
-            }
+            index_terms(&mut zh, &senses, id)?;
             if sample {
                 for (locale, ipa) in [("en-GB", get("uk")), ("en-US", get("us"))] {
                     if !ipa.is_empty() {
@@ -376,6 +385,21 @@ fn fill(db: &mut Connection, input: impl Read, sample: bool) -> Result<()> {
     if count == 0 {
         return Err(CSV);
     }
+    finish_index(&tx, sample)?;
+    tx.commit().map_err(|_| BAD)
+}
+
+fn index_terms(zh: &mut rusqlite::Statement<'_>, senses: &str, id: i64) -> Result<()> {
+    for term in senses
+        .split(|c: char| !crate::query::is_han(c))
+        .filter(|t| !t.is_empty() && t.chars().count() <= 12)
+    {
+        zh.execute(params![term, id]).map_err(|_| BAD)?;
+    }
+    Ok(())
+}
+
+fn finish_index(tx: &rusqlite::Transaction<'_>, sample: bool) -> Result<()> {
     tx.execute_batch(include_str!("../data/indexes.sql"))
         .map_err(|_| BAD)?;
     if !sample {
@@ -390,5 +414,5 @@ fn fill(db: &mut Connection, input: impl Read, sample: bool) -> Result<()> {
             tx.execute("INSERT INTO form SELECT CASE normalized WHEN ?1 THEN ?2 ELSE ?1 END,id,'拼写变体' FROM entry WHERE normalized IN (?1,?2)",[a,b]).map_err(|_|BAD)?;
         }
     }
-    tx.commit().map_err(|_| BAD)
+    Ok(())
 }

@@ -1,6 +1,10 @@
 /target
 /*.log
 *.sqlite*
+*.mdx
+*.mdd
+*.MDX
+*.MDD
 *.db
 *.msix
 *.pfx

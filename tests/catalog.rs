@@ -41,7 +41,7 @@ fn imported_sources_coexist_without_becoming_downloads_or_replacing_existing_dat
     let Route::Found(entries) = lib.lookup("light", Source::Input).unwrap() else {
         panic!()
     };
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), IMPORTS.len());
     assert!(entries.iter().all(|e| e.book != Book::Oxford.name()));
     assert!(entries.iter().any(|e| e.senses == "本地"));
     lib.remove(Book::MerriamWebster).unwrap();

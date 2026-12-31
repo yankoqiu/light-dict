@@ -87,12 +87,22 @@ impl Services {
         self.transfer.lock().unwrap().clone()
     }
     pub fn download(self: &Arc<Self>, book: Book) -> Result<()> {
+        self.start_transfer(book, None)
+    }
+    pub fn import_book(self: &Arc<Self>, book: Book, path: std::path::PathBuf) -> Result<()> {
+        self.start_transfer(book, Some(path))
+    }
+    fn start_transfer(
+        self: &Arc<Self>,
+        book: Book,
+        import: Option<std::path::PathBuf>,
+    ) -> Result<()> {
         if self.preview {
-            return Err("预览模式不下载词典");
+            return Err("预览模式不安装词典");
         }
         let mut current = self.transfer.lock().unwrap();
         if current.as_ref().is_some_and(|t| t.result().is_none()) {
-            return Err("请等当前词典下载完成");
+            return Err("请等当前词典安装完成");
         }
         if self.library()?.installed(book) {
             return Err("词典已安装");
@@ -103,11 +113,15 @@ impl Services {
         std::thread::spawn(move || {
             let result = (|| {
                 let dir = light_dict::data_dir()?.join("dictionaries");
-                let staged = services.runtime()?.block_on(job.fetch(&dir))?;
+                let staged = match import {
+                    Some(path) => job.stage_import(&dir, &path)?,
+                    None => services.runtime()?.block_on(job.fetch(&dir))?,
+                };
+                let mut library = services.library()?;
                 if job.cancelled() {
-                    return Err("已取消下载");
+                    return Err(job.cancel_message());
                 }
-                services.library()?.install(staged)
+                library.install(staged)
             })();
             job.finish(result);
         });

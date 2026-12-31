@@ -3756,9 +3756,11 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "html5ever",
  "image",
  "keyring",
  "md5",
+ "mdictlib",
  "raw-window-handle",
  "reqwest",
  "resvg",
@@ -3874,6 +3876,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzokay"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "953d350dc065718bb00b61ea2118274ffe2fdf6488f32f720422bcd1c9d6025f"
+dependencies = [
+ "zerocopy",
+]
+
+[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3976,6 +3987,18 @@ name = "md5"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
+
+[[package]]
+name = "mdictlib"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "057225d3100242fb962d93c8c4a4967b07a8bc1903f33850792edf9c95eedf65"
+dependencies = [
+ "encoding_rs",
+ "lzokay",
+ "miniz_oxide 0.9.1",
+ "tempfile",
+]
 
 [[package]]
 name = "memchr"

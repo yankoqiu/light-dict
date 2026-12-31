@@ -139,6 +139,78 @@ impl Panel {
         }
         cx.notify()
     }
+    fn pick_dictionary(&mut self, book: Book, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择 MDX 或 CSV 词典".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = picker.await;
+            let _ = weak.update(cx, |panel, cx| {
+                let path = match result {
+                    Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                    Ok(Ok(None)) => return,
+                    _ => return panel.flash("无法打开文件选择窗口", cx),
+                };
+                if let Some(path) = path {
+                    panel.notice.clear();
+                    match panel.services.import_book(book, path) {
+                        Ok(()) => panel.watch_download(cx),
+                        Err(e) => panel.flash(e, cx),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn import_row(&self, book: Book, cx: &Context<Self>) -> Div {
+        let c = palette(cx);
+        let task = self.services.transfer().filter(|job| job.book == book);
+        let active = task.as_ref().filter(|job| job.result().is_none());
+        let error = task
+            .as_ref()
+            .and_then(|job| job.result())
+            .and_then(|r| r.err());
+        let hint = match active {
+            Some(job) if job.cancelled() => "正在取消…",
+            Some(_) => "正在建立本地索引…",
+            None => error.unwrap_or("选择本机 MDX 或 CSV 文件"),
+        };
+        row()
+            .gap_4()
+            .px_3()
+            .py_1p5()
+            .child(cover(book))
+            .child(
+                column()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(heading(book.name()))
+                    .child(small(cx, hint).when(error.is_some(), |v| v.text_color(rgb(c.danger)))),
+            )
+            .child(button(
+                ("import", book as usize),
+                if active.is_some() { "取消" } else { "导入" },
+                false,
+                cx,
+                move |panel, _, cx| {
+                    if let Some(job) = panel
+                        .services
+                        .transfer()
+                        .filter(|job| job.book == book && job.result().is_none())
+                    {
+                        job.cancel();
+                        cx.notify();
+                    } else {
+                        panel.pick_dictionary(book, cx);
+                    }
+                },
+            ))
+    }
     pub(crate) fn browse_book(&mut self, book: Book, w: &mut Window, cx: &mut Context<Self>) {
         let filter = cx.new(|cx| InputState::new(w, cx).placeholder("输入单词开头，筛选词条"));
         let changes = cx.subscribe(&filter, |p, _, ev: &InputEvent, cx| {
@@ -333,6 +405,36 @@ impl Panel {
             (false, "常用词典", "免费下载 · 离线查询"),
             (true, "补充资料", "社区学习词表与历史版本"),
         ] {
+            if supplement {
+                let missing = IMPORTS
+                    .into_iter()
+                    .filter(|b| !books.iter().any(|i| i.book == *b));
+                let mut imports = well(cx);
+                let mut any = false;
+                for book in missing {
+                    if any {
+                        imports = imports.child(rule(cx));
+                    }
+                    any = true;
+                    imports = imports.child(self.import_row(book, cx));
+                }
+                if any {
+                    shelf = shelf
+                        .child(
+                            row()
+                                .mt_2()
+                                .justify_between()
+                                .flex_wrap()
+                                .child(heading("自备词典"))
+                                .child(small(cx, "仅在本机导入")),
+                        )
+                        .child(small(
+                            cx,
+                            "请使用已获授权的词典文件。同名 MDD 可提供词条插图。",
+                        ))
+                        .child(imports);
+                }
+            }
             let mut items = well(cx);
             let mut sources = row().flex_wrap().child(small(cx, "来源"));
             let mut learning = false;

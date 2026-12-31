@@ -54,17 +54,24 @@ ECDICT 仓库附 [MIT 许可](https://github.com/skywind3000/ECDICT/blob/39cfb96
 
 ## 自行导入
 
-### 分别导入自备的剑桥、牛津和韦氏词库
+### 分别导入自备的牛津、韦氏、剑桥和其他词库
 
-下面的命令用于你有权在轻词中使用的 UTF-8 CSV 文件。首行需要有 `word,translation` 两列，分别存放英文词头和中文或英文释义，可选 `pos,exchange` 列。释义中有英文逗号时用双引号包裹。请按实际来源选择命令，退出轻词后在项目目录运行。
+在「我的词典 → 自备词典」中选择实际来源导入。自备来源清单 [imports.json](imports.json) 与[资源仓库](https://github.com/yankoqiu/light-dict-data/blob/main/imports.json)同步，单独维护，不含下载地址。[牛津高阶英汉双解词典](https://www.cp.com.cn/Content/2023/05-31/1629244620.html)及[韦氏高阶英汉双解词典](https://culture.people.com.cn/n1/2017/0217/c22219-29087138.html)的出版信息仅供辨认版本。应用和资源仓库都不附带这两部词典的正文。
+
+- **MDX** 使用 [mdictlib](https://docs.rs/mdictlib/) 读取可直接打开的文字词条，提取纯文本并解析 `@@@LINK=` 跳转。不会执行网页脚本或访问外部资源。需要口令或专有阅读器的词典请使用原出版方提供的软件。
+- **MDD** 可选。放在 MDX 旁边，文件名相同，仅扩展名不同。每个词条从首张引用的本地 PNG/JPEG 插图生成缩略图，跳过超过 4 MiB 的图片。暂不支持分卷、音频和原版排版。
+- **CSV** 使用 UTF-8，首行需有 `word,translation` 两列，分别存放英文词头和中文或英文释义，可选 `pos,exchange` 列。释义中有英文逗号时用双引号包裹。
+
+也可退出轻词后，在项目目录选择以下命令。请只导入有权使用的文件。
 
 ```sh
 cargo run --locked --no-default-features --bin import -- --source cambridge cambridge.csv
-cargo run --locked --no-default-features --bin import -- --source oxford oxford.csv
-cargo run --locked --no-default-features --bin import -- --source merriam-webster merriam-webster.csv
+cargo run --locked --no-default-features --bin import -- --source oxford oxford.mdx
+cargo run --locked --no-default-features --bin import -- --source merriam-webster merriam-webster.mdx
+cargo run --locked --no-default-features --bin import -- --source user-dictionary light-dict.mdx
 ```
 
-来源名称由导入者指定。工具不核验出版社身份，不获取付费数据，不读取专有或加密格式。三部自备词库各有独立索引，保留原来的 `dict.sqlite` 和历史版韦氏。导入成功后重启轻词，在「我的词典」中可分别浏览、停用或移除。再次导入同一来源前需先移除旧索引，原 CSV 不受影响。
+来源名称由导入者指定，工具不核验出版社身份。每个来源有一个独立索引，保留原来的 `dict.sqlite` 和历史版韦氏。通过命令行导入后重启轻词，可以在「我的词典」中浏览、停用或移除。再次导入同一来源前需先移除旧索引，原文件不受影响。
 
 ### 导入或替换基础词典
 

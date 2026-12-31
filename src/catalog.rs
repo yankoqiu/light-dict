@@ -32,9 +32,18 @@ pub enum Book {
     Cambridge,
     Oxford,
     MerriamWebster,
+    UserDictionary,
 }
 /// User-supplied exports only. These never appear in the download catalog.
-pub const IMPORTS: [Book; 3] = [Book::Cambridge, Book::Oxford, Book::MerriamWebster];
+pub const IMPORTS: [Book; 4] = [
+    Book::Oxford,
+    Book::MerriamWebster,
+    Book::Cambridge,
+    Book::UserDictionary,
+];
+static IMPORT_NAMES: LazyLock<std::collections::BTreeMap<String, String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../data/imports.json")).expect("invalid import names")
+});
 pub const CATALOG: [Book; 7] = [
     Book::Ec,
     Book::OpenWordNet,
@@ -112,6 +121,7 @@ impl Book {
             Self::Cambridge => "cambridge",
             Self::Oxford => "oxford",
             Self::MerriamWebster => "merriam-webster",
+            Self::UserDictionary => "user-dictionary",
         }
     }
     pub fn name(self) -> &'static str {
@@ -120,9 +130,9 @@ impl Book {
             Self::OpenWordNet => "Open English Wordnet 2026",
             Self::WordNet => "WordNet 3.1 英英词典",
             Self::Webster => "韦氏英英词典（历史版）",
-            Self::Cambridge => "剑桥英汉（自备）",
-            Self::Oxford => "牛津高阶（自备）",
-            Self::MerriamWebster => "韦氏（自备）",
+            Self::Cambridge | Self::Oxford | Self::MerriamWebster | Self::UserDictionary => {
+                &IMPORT_NAMES[self.id()]
+            }
             Self::Phrases => "英语短语动词",
             Self::Idioms => "英语习语",
             Self::Vocabulary => "核心英语词汇",
@@ -139,9 +149,11 @@ impl Book {
             Self::Phrases => "社区学习词表 · 短语动词与简明中译",
             Self::Idioms => "社区学习词表 · 英语习语与简明中译",
             Self::Vocabulary => "社区学习词表 · 常用英语单词与简明中译",
-            Self::Local | Self::Cambridge | Self::Oxford | Self::MerriamWebster => {
-                "从本机导入的词典"
-            }
+            Self::Local
+            | Self::Cambridge
+            | Self::Oxford
+            | Self::MerriamWebster
+            | Self::UserDictionary => "从本机导入的词典",
             Self::Sample => "内置示例",
         }
     }
@@ -295,7 +307,7 @@ impl Library {
         };
         self.volumes.push(Volume { info, db });
         self.volumes.sort_by_key(|v| match v.info.book {
-            Book::Cambridge | Book::Oxford | Book::MerriamWebster => 0,
+            Book::Cambridge | Book::Oxford | Book::MerriamWebster | Book::UserDictionary => 0,
             Book::Local | Book::Ec => 1,
             Book::OpenWordNet => 2,
             Book::WordNet => 3,
@@ -396,6 +408,12 @@ impl Library {
         dictionary::import(input, &dir.path().join("index.sqlite"))?;
         self.install(Staged { book, dir })
     }
+    pub fn import_file(&mut self, book: Book, path: &Path) -> Result<()> {
+        if self.installed(book) {
+            return Err("这部词典已导入，如需替换请先在词典页移除");
+        }
+        self.install(Download::new(book).stage_import(&self.dir, path)?)
+    }
     pub fn install(&mut self, staged: Staged) -> Result<()> {
         let b = staged.book;
         let dest = b.path(&self.dir);
@@ -446,7 +464,7 @@ impl Download {
     }
     pub fn finish(&self, r: Result<()>) {
         *self.result.lock().unwrap() = Some(if r.is_err() && self.cancelled() {
-            Err(CANCELED)
+            Err(self.cancel_message())
         } else {
             r
         });
@@ -464,12 +482,62 @@ impl Download {
             self.book.bytes()
         }
     }
+    pub fn cancel_message(&self) -> &'static str {
+        if IMPORTS.contains(&self.book) {
+            "已取消导入"
+        } else {
+            CANCELED
+        }
+    }
     fn check(&self) -> Result<()> {
         if self.cancelled() {
-            Err(CANCELED)
+            Err(self.cancel_message())
         } else {
             Ok(())
         }
+    }
+    /// Always stage in a private directory on the library volume. The UI
+    /// worker takes the library lock only to install a completed index.
+    pub fn stage_import(&self, root: &Path, path: &Path) -> Result<Staged> {
+        self.check()?;
+        if !IMPORTS.contains(&self.book) {
+            return Err("不支持此导入来源");
+        }
+        if !path.is_file() {
+            return Err("无法打开词典文件");
+        }
+        fs::create_dir_all(root).map_err(|_| DISK)?;
+        let dir = tempfile::tempdir_in(root).map_err(|_| DISK)?;
+        let dest = dir.path().join("index.sqlite");
+        match path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "csv" => {
+                let file = File::open(path).map_err(|_| "无法打开 CSV")?;
+                dictionary::import(SourceFile(file, &self.cancelled), &dest)?;
+            }
+            "mdx" => {
+                let mdd = ["mdd", "MDD"]
+                    .map(|ext| path.with_extension(ext))
+                    .into_iter()
+                    .find(|p| p.is_file());
+                dictionary::mdict::import(path, mdd.as_deref(), &dest, || self.check())?;
+            }
+            "mdd" => return Err("MDD 是配套资源，请选择同名的 MDX 词典"),
+            _ => return Err("请选择 MDX 词典或 UTF-8 CSV 文件"),
+        }
+        self.check()?;
+        if Dictionary::open(&dest)?.count()? == 0 {
+            return Err(INVALID);
+        }
+        Ok(Staged {
+            book: self.book,
+            dir,
+        })
     }
     // Runs on a dedicated worker, never on the GPUI thread. A temporary
     // directory on the destination volume keeps publication atomic.
