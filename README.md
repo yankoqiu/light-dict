@@ -2,57 +2,67 @@
   <img src="assets/wing.png" width="48" alt="">
 </p>
 <h1 align="center">轻词 LightDict</h1>
-<p align="center">Windows 和 macOS 上的离线英汉词典，支持点词、框选识别和整句翻译。</p>
+<p align="center">Windows 和 macOS 上的离线英汉词典。点一下查单词，框一段看翻译，读不懂的句子再让 AI 讲一讲。</p>
 <p align="center">
-  <a href="https://github.com/yankoqiu/light-dict/releases">查看发布版本</a> ·
+  <a href="https://github.com/yankoqiu/light-dict/releases/latest"><strong>下载轻词</strong></a> ·
+  <a href="#第一次使用">第一次使用</a> ·
   <a href="#常用快捷键">常用快捷键</a> ·
   <a href="docs/usage.md">使用指南</a> ·
   <a href="https://github.com/yankoqiu/light-dict/issues">反馈问题</a>
 </p>
 
-按住 **Alt**（Mac 上用 **Option**）单击英文单词，词卡就会出现在鼠标旁边。比如点一下 **went**，就能看到原形 **go**、英美音标和常用搭配。点小喇叭听发音，点 **go out** 继续查短语。
+## 点一下，看看这个词怎么用
+
+按住 **Alt**（Mac 上用 **Option**）单击英文单词，词卡就会出现在鼠标旁边。比如查 `name`，一眼就能看到它作名词和动词时的不同含义。点音标听发音，点底部的左右箭头切换词典。
 
 <p align="center">
-  <img src="docs/images/word.webp" width="520" alt="查询 went，词卡显示它是 go 的过去式，并列出英美发音和短语 go out">
+  <img src="docs/images/word.webp" width="540" alt="name 的简明词卡，按名词和动词列出中文释义，附英美音标和双语例句">
 </p>
+
+在牛津、韦氏、剑桥等双解词典里，点[详细释义](docs/images/meanings.webp)可以逐条对照英文解释和双语例句，切到「词典全文」还能看更多用法。查 [went](docs/images/forms.webp) 时，轻词会标出它是 `go` 的过去式，点 `go out` 就能接着查短语。
+
+## 框选翻译，按需看 AI 解析
+
+遇到图片或扫描版 PDF，按 Windows 的 `Alt + A` 或 Mac 的 `⌃ ⇧ A`，拖框选中文字。识别后可以改字、合并换行。开启整句翻译后，译文就显示在原文下方。
+
+**How are people handling this?** 里的 `handle this` 是什么意思？为什么 `are` 放在 `people` 前面？点底部的「学习解析」，就能分开看短语、语法和双语例句。
+
+<p align="center">
+  <img src="docs/images/reading.webp" width="540" alt="深色模式下的学习解析，展示 handle this 的含义、现在进行时的疑问句和一组双语例句">
+</p>
+
+在原文或译文里也能按住 Alt 或 Option 点词。按一次 `Esc` 回到原句，再按一次关闭窗口。
+
+## 我怎么搭配百度翻译和 Magpie
+
+我平时用 **百度翻译** 翻整句，因为在我这边出结果比较快。做 AI 解析时，我用 **[Magpie](https://github.com/yetone/magpie)** 接入国内模型，薅点免费算力。遇到想弄懂的表达，我才点「学习解析」，让 AI 结合原句讲讲用法。
+
+在「设置 → 翻译服务」里，两个用途可以分开选。
+
+- **百度翻译**　填好 APP ID 和密钥，勾选「用于整句翻译」，保存。
+- **Magpie**　先在 Magpie 里接好模型，再回到轻词选 Magpie，点「获取模型」或手动填入模型名，只勾选「用于 AI 讲解」，保存。
+
+<p align="center">
+  <img src="docs/images/services.webp" width="600" alt="翻译服务配置示例，已保存的百度翻译用于整句翻译，Magpie 用于 AI 讲解">
+</p>
+
+也可以接入 DeepL、ChatGPT、Claude、Gemini、通义千问，或用 Ollama、LM Studio 运行本地模型。免费额度和费用取决于所用的模型服务，点「测试连接」也会发送一次请求。[查看配置步骤](docs/usage.md#翻译和讲解)
 
 ## 第一次使用
 
-1. **安装轻词。** 在[版本页](https://github.com/yankoqiu/light-dict/releases)查看公开的安装包。Windows 10/11 x64 选 `.exe`，搭载 Apple 芯片且运行 macOS 14 或更高版本的 Mac 选 `.dmg`。如果列表为空，说明还没有公开版本。
-2. **下载词典。** 点击窗口左上角的羽翼，打开「我的词典」。轻词内置一部小型示例词典。日常查中文释义推荐下载 **ECDICT 英汉词典**，想看英文释义和例句再加 **Open English Wordnet 2026**。
-3. **试着查一个词。** 在 Windows 上按 `Alt + Q`，在 Mac 上按 `⌃ ⇧ Q`，输入 `give up` 或「颜色」，按回车。词典下载后可以离线使用，无需配置翻译服务。
+1. [下载安装包](https://github.com/yankoqiu/light-dict/releases/latest)。Windows 10/11 x64 选 `.exe`，搭载 Apple 芯片且运行 macOS 14 或更高版本的 Mac 选 `.dmg`。
+2. 点窗口左上角的羽翼，打开「我的词典」。轻词内置一部小型示例词典。日常看中文释义可以先下载 **ECDICT**，想对照英文解释和例句可以选英汉双解词典。
+3. 按 Windows 的 `Alt + Q` 或 Mac 的 `⌃ ⇧ Q`，输入 `give up` 或「颜色」试试。**词典下载后可以离线查词，无需配置翻译服务。**
 
 <p align="center">
-  <img src="docs/images/library.webp" width="620" alt="我的词典页面，可下载 ECDICT 和两版 WordNet，也可浏览或停用已安装的词典">
+  <img src="docs/images/library.webp" width="600" alt="我的词典页面，在常用词典中下载牛津、韦氏、剑桥、ECDICT 或 WordNet">
 </p>
 
-**已有自己的词典？** 在「我的词典 → 自备词典」找到「其他自备词典」，点「导入」选择 MDX 或 UTF-8 CSV 文件。可以导入多部词典，名称取自文件名，每部都能单独启用或移除。同名 MDD 可提供插图。[下载示例试一试](https://github.com/yankoqiu/light-dict-data/tree/main/samples)。
-
-## 图片里的字也能查
-
-按 Windows 的 `Alt + A` 或 Mac 的 `⌃ ⇧ A`，拖框选中图片或扫描版 PDF 里的文字。识别后可以直接改字、合并换行。开启整句翻译后，译文就显示在原文下方。
-
-<p align="center">
-  <img src="docs/images/reading.webp" width="520" alt="深色模式下，框选识别的英文原文和中文译文显示在同一张卡片中">
-</p>
-
-读到生词时，按住 Alt 或 Option 单击原文或译文中的英文单词。按一次 `Esc` 回到原句，再按一次关闭窗口。
-
-## 翻译和 AI 讲解
-
-打开「设置 → 翻译服务」，可以分别选择整句翻译和 AI 讲解。比如用 **DeepL** 翻译整句，再用 **ChatGPT、Claude 或 Gemini** 讲解难懂的短语。也可以连接本机运行的 **Ollama** 或 **LM Studio**。
-
-<p align="center">
-  <img src="docs/images/services.webp" width="620" alt="翻译服务设置，包含 Google 翻译、DeepL、DeepSeek、ChatGPT、Claude、Gemini 和本地模型等选项">
-</p>
-
-选好服务，按提示填写 API 密钥等凭据。使用 AI 时可点「获取模型」，选好后点「测试连接」，确认成功再保存。在线服务可能收费，测试也会发出一次请求。
+**已有自己的词典？** 在「自备词典」里点「导入」，选择 MDX 或 UTF-8 CSV。每部词典都能单独启用或移除，同名 MDD 可以提供插图。使用第三方词典前，请确认自己有权使用。[试用示例词典](https://github.com/yankoqiu/light-dict-data/tree/main/samples) · [查看词库来源](data/SOURCES.md)
 
 ## 听单词和整句发音
 
-在「设置 → 语音服务」选择系统语音、Kokoro 离线语音或自己的语音 API。可以先试听，再点「保存并使用」。想离线听英式、美式和普通话，可单独下载 [Kokoro 语音包](https://github.com/yankoqiu/light-dict-data/releases/tag/voices-v1.0)，含运行组件合计约 136 MB。翻译窗口里的「原文」和「译文」可分别朗读，再点一次停止。
-
-**隐私**　查词、文字识别、系统语音和 Kokoro 朗读都在本机完成，截图不会上传。在线翻译会把待译文字发给所选服务。语音 API 只在点击朗读或试听时发送对应文字或固定例句。AI 讲解由你主动触发。
+默认用电脑的系统语音。想换声音，在[语音服务](docs/images/voice.webp)里试听美式、英式和普通话，再点「保存并使用」。也可以下载 [Kokoro 离线语音包](https://github.com/yankoqiu/light-dict-data/releases/tag/voices-v1.0)（含运行组件约 136 MB），或接入自己的语音 API。翻译窗口里的「原文」和「译文」可以分别朗读。
 
 ## 常用快捷键
 
@@ -64,10 +74,12 @@
 | 框选识别 | Alt + A | ⌃ ⇧ A |
 | 查询剪贴板 | Alt + C | ⌃ ⇧ C |
 
-Mac 上的 ⌃、⇧、⌥ 分别是 Control、Shift、Option。首次点词或框选时，请按提示授予对应权限。快捷键、外观和发音偏好都可以在「常规设置」里调整。
+Mac 上的 ⌃、⇧、⌥ 分别是 Control、Shift、Option。首次点词或框选时，请按提示授予对应权限。快捷键、外观和英语口音可以在「常规设置」里调整。
 
-## 了解更多
+## 隐私与技术
 
-轻词使用 Rust 和 GPUI 构建，SQLite 存储本地词典。Windows 使用系统 OCR 和 PP-OCRv5，macOS 使用 Apple Vision。
+查词、文字识别、系统语音和 Kokoro 朗读都在本机完成，截图不会上传。在线翻译会发送待译文本，手动触发 AI 讲解时会发送相关文字和上下文。语音 API 在朗读或试听时发送对应文本。Magpie 等本机网关也可能把请求转发给上游服务。
 
-[使用指南](docs/usage.md) · [词库来源与导入](data/SOURCES.md) · [离线词典仓库](https://github.com/yankoqiu/light-dict-data) · [开发文档](docs/DEVELOPMENT.md)
+轻词用 Rust 和 GPUI 构建，用 SQLite 存储本地词典。Windows 使用系统 OCR 和 PP-OCRv5，macOS 使用 Apple Vision。
+
+[使用指南](docs/usage.md) · [离线词典仓库](https://github.com/yankoqiu/light-dict-data) · [开发文档](docs/DEVELOPMENT.md)
