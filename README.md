@@ -2,9 +2,10 @@
   <img src="assets/wing.png" width="48" alt="">
 </p>
 <h1 align="center">轻词 LightDict</h1>
-<p align="center">Windows 和 macOS 上的离线英汉词典。点一下查单词，框一段看翻译，读不懂的句子再让 AI 讲一讲。</p>
+<p align="center">Windows 和 macOS 上的离线英汉词典。框选翻译，直接在句中点词，读不懂的地方再让 AI 讲一讲。</p>
 <p align="center">
   <a href="https://github.com/yankoqiu/light-dict/releases/latest"><strong>下载轻词</strong></a> ·
+  <a href="#翻译后在句子里点词">句中点词</a> ·
   <a href="#第一次使用">第一次使用</a> ·
   <a href="#常用快捷键">常用快捷键</a> ·
   <a href="docs/usage.md">使用指南</a> ·
@@ -21,17 +22,25 @@
 
 在牛津、韦氏、剑桥等双解词典里，点[详细释义](docs/images/meanings.webp)可以逐条对照英文解释和双语例句，切到「词典全文」还能看更多用法。查 [went](docs/images/forms.webp) 时，轻词会标出它是 `go` 的过去式，点 `go out` 就能接着查短语。
 
-## 框选翻译，按需看 AI 解析
+## 翻译后在句子里点词
 
-遇到图片或扫描版 PDF，按 Windows 的 `Alt + A` 或 Mac 的 `⌃ ⇧ A`，拖框选中文字。识别后可以改字、合并换行。开启整句翻译后，译文就显示在原文下方。
-
-**How are people handling this?** 里的 `handle this` 是什么意思？为什么 `are` 放在 `people` 前面？点底部的「学习解析」，就能分开看短语、语法和双语例句。
+翻译完 **How do you handle stress?**，想知道 `handle` 在这里为什么译成「应对」？**按住 Alt 单击原句里的 `handle`**（Mac 上用 **Option**），就能在译文下方展开词卡。
 
 <p align="center">
-  <img src="docs/images/reading.webp" width="540" alt="深色模式下的学习解析，展示 handle this 的含义、现在进行时的疑问句和一组双语例句">
+  <img src="docs/images/inline-word.webp" width="540" alt="翻译 How do you handle stress? 后单击 handle，原词高亮，译文下方展开音标、动词和名词释义及双语例句">
 </p>
 
-在原文或译文里也能按住 Alt 或 Option 点词。按一次 `Esc` 回到原句，再按一次关闭窗口。
+原句里的 `handle` 会高亮。对照译文和词卡，就能看出它在这里用作动词，意思是「处理、应付」。你可以听发音、切换词典，也可以按住 Alt 或 Option 继续点下一个词。按一次 `Esc` 就能收起词卡，回到刚才的阅读位置。
+
+**图片和扫描版 PDF 也可以。** 按 Windows 的 `Alt + A` 或 Mac 的 `⌃ ⇧ A` 框选文字，识别后可以改字、合并换行。开启整句翻译后，原文和译文里的英文单词都能用同样的方式查。
+
+## 再看 AI 怎么讲这句话
+
+句中点词用的是本地词典。想知道 `handle stress` 还能怎么说，或者为什么问句里要加 `do`？启用 AI 讲解后，点底部的「学习解析」就能看到短语、语法和双语例句。
+
+<p align="center">
+  <img src="docs/images/reading.webp" width="540" alt="同一句话的学习解析，展示 handle stress 和 deal with stress 的用法、How do you 问句结构和双语例句">
+</p>
 
 ## 我怎么搭配百度翻译和 Magpie
 
@@ -69,6 +78,7 @@
 | 操作 | Windows | macOS |
 | --- | --- | --- |
 | 点词 | Alt + 单击 | ⌥ + 单击 |
+| 收起句中词卡，返回原句 | Esc | Esc |
 | 打开查词窗口 | Alt + Q | ⌃ ⇧ Q |
 | 查询选中文字 | Alt + Shift + Q | ⌃ ⇧ S |
 | 框选识别 | Alt + A | ⌃ ⇧ A |
