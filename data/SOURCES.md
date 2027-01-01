@@ -12,14 +12,14 @@
 
 词典页只下载内置清单中指定版本的 HTTPS 文件。数据在临时目录中按字节数和 SHA-256 验证，SQLite 索引检查通过后才加入用户数据目录下的 `dictionaries`。应用和安装包均不附带这些词典的完整数据。原有 `dict.sqlite` 不会被下载操作替换。
 
-两版 WordNet 和韦氏英英词典（历史版）优先使用 [light-dict-data 2026.12.31.1](https://github.com/yankoqiu/light-dict-data/releases/tag/2026.12.31.1) 的 SQLite 压缩包。应用内置[该版本的清单](releases.json)，分别核对 ZIP 和 SQLite 的大小、SHA-256，并检查词头数。只允许 GitHub Releases 下载链接通过 HTTPS 跳转一次到 `release-assets.githubusercontent.com` 或 `objects.githubusercontent.com`。压缩包附带 `LICENSE.txt`，安装后的数据库也保留原许可和转换说明。
+两版 WordNet 和韦氏英英词典（历史版）优先使用 [light-dict-data 2027.01.01](https://github.com/yankoqiu/light-dict-data/releases/tag/2027.01.01) 的 SQLite 压缩包。应用内置[该版本的清单](releases.json)，分别核对 ZIP 和 SQLite 的大小、SHA-256，并检查词头数。只允许 GitHub Releases 下载链接通过 HTTPS 跳转一次到 `release-assets.githubusercontent.com` 或 `objects.githubusercontent.com`。压缩包附带 `LICENSE.txt`，安装后的数据库也保留原许可和转换说明。
 
-如果压缩包无法下载或未通过验证，轻词会丢弃临时文件，自动改用 [catalog.rs](../src/catalog.rs) 中锁定的上游数据重建索引。用户取消时不会重试。其余四部词典直接使用清单中的上游文件。所有上游直连均禁止重定向。
+如果压缩包无法下载或未通过验证，轻词会丢弃临时文件，自动改用 [catalog.rs](../src/catalog.rs) 中锁定的上游数据重建索引。用户取消时不会重试。牛津、韦氏和剑桥三部英汉双解词典从同一仓库 Release 下载原始 MDX、MDD 或 ZIP，清单为 [bilingual.json](bilingual.json)，只允许上述 Release 跳转。其余四部词典直接使用清单中的上游文件，所有上游直连均禁止重定向。
 
 - ECDICT 英汉词典同时使用下面列出的两份 ipa-dict 文件。
 - [Open English Wordnet 2026](https://en-word.net/downloads) 使用项目官网的[标准版 WNDB 压缩包](https://en-word.net/downloads/english-wordnet-2026.zip)，SHA-256 为 `8A53511788BC8C93192BB4ABB27A9A0BC257CEBE09BFECE2A1F6B364D350FB20`。Copyright 2026 by the Open English Wordnet team，使用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。项目在 Princeton WordNet 基础上持续修订。轻词合并相同词头的英文解释与例句，转换成本机 SQLite 索引，保留原许可声明。
 - [WordNet 3.1](https://wordnet.princeton.edu/) 发布包使用[官方原包](https://wordnetcode.princeton.edu/wn3.1.dict.tar.gz)。备用下载使用 [wordnet-db 固定版本](https://github.com/moos/wordnet-db/tree/9e5cbc56523450c50d6655c8ba47bcb9fabf7935/dict) 的四个数据文件。按[数据格式](https://wordnet.princeton.edu/documentation/wndb5wn)提取名词、动词、形容词和副词，合并同一词头的英文释义和例句。WordNet 3.1 Copyright 2011 by Princeton University. All rights reserved. 本机索引的 `license` 表保留数据文件的[许可声明](https://wordnet.princeton.edu/license-and-commercial-use)。
-- [Matt Reagan 的 WebstersEnglishDictionary](https://github.com/matthewreagan/WebstersEnglishDictionary/tree/6fb9c92420c3a323e74ffb9d577409f4431cc42a) 提供历史版韦氏英英词典，共 102,217 个词头。原文来自 Project Gutenberg，词义和用法可能陈旧。轻词将 `dictionary_compact.json` 转换为 SQLite 索引，按 [GPL 2.0](webster.txt) 分发。[原始 JSON 与声明](https://github.com/yankoqiu/light-dict-data/releases/download/2026.12.31.1/webster.source.zip)另行提供，应用只需下载索引。
+- [Matt Reagan 的 WebstersEnglishDictionary](https://github.com/matthewreagan/WebstersEnglishDictionary/tree/6fb9c92420c3a323e74ffb9d577409f4431cc42a) 提供历史版韦氏英英词典，共 102,217 个词头。原文来自 Project Gutenberg，词义和用法可能陈旧。轻词将 `dictionary_compact.json` 转换为 SQLite 索引，按 [GPL 2.0](webster.txt) 分发。[原始 JSON 与声明](https://github.com/yankoqiu/light-dict-data/releases/download/2027.01.01/webster.source.zip)另行提供，应用只需下载索引。
 - [GitHub Vocabulary](https://github.com/tema4p/english-vocabulary/tree/ec22fb574cedddc9d8908c1f55a33da40c288670) 提供英语短语动词、英语习语及核心英语词汇的 ZH 文件。原项目为 [tema4p/english-vocabulary](https://github.com/tema4p/english-vocabulary)，内容使用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)。仅供非商业使用。修改为拆分词头和中文释义、生成本地 SQLite 索引和反查索引。详见[上游署名说明](https://github.com/tema4p/english-vocabulary/blob/ec22fb574cedddc9d8908c1f55a33da40c288670/ATTRIBUTION.md)。
 
 ## 来源核对与使用建议
@@ -62,17 +62,17 @@ ECDICT 仓库附 [MIT 许可](https://github.com/skywind3000/ECDICT/blob/39cfb96
 
 ### 个人词典来源
 
-「常用词典」提供牛津、韦氏和剑桥三个英汉词典下载入口。[下载清单](bilingual.json)记录 FreeMdict 的第三方文件链接、大小和校验值。词典文件不随应用分发。仅在点击「下载」后获取文件。
+「常用词典」提供牛津、韦氏和剑桥三个英汉词典下载入口。[下载清单](bilingual.json)记录 light-dict-data 发布文件链接、大小和校验值；原始文件来自 FreeMdict 的第三方分享，版权归各出版方所有。词典文件不随应用分发，仅在点击「下载」后获取。本项目未获得出版方授权，请确认自己有权使用后再下载。
 
 如需使用自己的来源或本地副本，将 `personal-sources.json` 放在当前用户的轻词数据目录（Windows 为 `%LOCALAPPDATA%\LightDict`），重启轻词。清单只覆盖其中指定的词典，其他词典仍使用默认链接。
 
-清单的 `books` 对象按 `oxford`、`merriam-webster`、`cambridge` 标识词典。每部填写 `edition`（显示的版本说明）、`format`（`mdx` 或 `zip`）和 `file`。后者包含 HTTPS 地址 `url`、字节数 `bytes` 和十六进制 `sha256`。独立 MDX 可另填相同结构的 `images` 指向配套 MDD。ZIP 中只读取一部 MDX 和可选的同名 MDD。单个文件上限 1 GiB，下载不跟随重定向。
+清单的 `books` 对象按 `oxford`、`merriam-webster`、`cambridge` 标识词典。每部填写 `edition`（显示的版本说明）、`format`（`mdx` 或 `zip`）和 `file`。后者包含 HTTPS 地址 `url`、字节数 `bytes` 和十六进制 `sha256`。独立 MDX 可另填相同结构的 `images` 指向配套 MDD。ZIP 中只读取一部 MDX 和可选的同名 MDD。单个文件上限 1 GiB。只有 `https://github.com/yankoqiu/light-dict-data/releases/download/` 下的地址可通过 HTTPS 跳转一次到 `release-assets.githubusercontent.com` 或 `objects.githubusercontent.com`，其余下载不跟随重定向。
 
 可以将 `cache` 设为本地目录的绝对路径。原文件以词典标识命名，如 `oxford.zip` 或 `cambridge.mdx`。轻词只在用户点击下载后读取文件，缺失时从对应的 HTTPS 地址获取。两种方式都核对字节数和 SHA-256。校验只能确认内容与清单一致，请自行确认来源和授权。个人清单和文件都不要提交到公开仓库。
 
 ### 分别导入自备的牛津、韦氏、剑桥和其他词库
 
-在「我的词典 → 自备词典」中通过「其他自备词典」导入。[imports.json](imports.json) 保留旧索引和命令行导入所需的名称与标识。牛津高阶英汉双解、韦氏高阶英汉双解和剑桥英汉词典均未取得公开分发整部词库的授权。相关说明见[牛津词典数据](https://languages.oup.com/products/dictionary-language-datasets/)、[韦氏 API 条款](https://dictionaryapi.com/info/terms-of-service)和[剑桥数据许可](https://dictionary.cambridge.org/license)。
+在「我的词典 → 自备词典」中通过「其他自备词典」导入。[imports.json](imports.json) 保留旧索引和命令行导入所需的名称与标识。牛津高阶英汉双解、韦氏高阶英汉双解和剑桥英汉词典的原始文件由 light-dict-data 发布，版权归各出版方所有，本项目未获得公开分发授权。相关说明见[牛津词典数据](https://languages.oup.com/products/dictionary-language-datasets/)、[韦氏 API 条款](https://dictionaryapi.com/info/terms-of-service)和[剑桥数据许可](https://dictionary.cambridge.org/license)。
 
 - **MDX** 使用 [mdictlib](https://docs.rs/mdictlib/) 读取可直接打开的文字词条，提取纯文本并解析 `@@@LINK=` 跳转。不会执行网页脚本或访问外部资源。需要口令或专有阅读器的词典请使用原出版方提供的软件。
 - **MDD** 可选。放在 MDX 旁边，文件名相同，仅扩展名不同。每个词条从首张引用的本地 PNG/JPEG 插图生成缩略图，跳过超过 4 MiB 的图片。暂不支持分卷、音频和原版排版。

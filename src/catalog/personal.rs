@@ -114,7 +114,7 @@ impl PersonalSource {
         let tmp = tempfile::tempdir_in(root).map_err(|_| DISK)?;
         let client = reqwest::Client::builder()
             .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(redirect_policy())
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(45))
             .timeout(Duration::from_secs(3600))
@@ -228,6 +228,21 @@ fn unpack(job: &Download, dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_bilingual_downloads_use_release_assets() {
+        let sources: PersonalSources =
+            serde_json::from_str(include_str!("../../data/bilingual.json")).unwrap();
+        assert_eq!(sources.books.len(), 3);
+        let asset =
+            reqwest::Url::parse("https://release-assets.githubusercontent.com/file").unwrap();
+        for source in sources.books.values() {
+            for part in std::iter::once(&source.file).chain(source.images.iter()) {
+                let url = reqwest::Url::parse(&part.url).unwrap();
+                assert!(release_redirect(std::slice::from_ref(&url), &asset));
+            }
+        }
+    }
 
     #[test]
     fn personal_sources_are_local_and_cannot_override_the_public_catalog() {

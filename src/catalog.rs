@@ -665,13 +665,7 @@ impl Download {
         let dir = tempfile::tempdir_in(root).map_err(|_| DISK)?;
         let client = reqwest::Client::builder()
             .https_only(true)
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if release_redirect(attempt.previous(), attempt.url()) {
-                    attempt.follow()
-                } else {
-                    attempt.stop()
-                }
-            }))
+            .redirect(redirect_policy())
             .connect_timeout(Duration::from_secs(12))
             .read_timeout(Duration::from_secs(25))
             .timeout(Duration::from_secs(300))
@@ -806,6 +800,15 @@ impl Download {
         }
         Ok(())
     }
+}
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if release_redirect(attempt.previous(), attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
 }
 fn release_redirect(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
     matches!(previous, [from] if from.scheme() == "https"
