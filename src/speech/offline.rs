@@ -111,15 +111,19 @@ pub(super) fn runtime() -> Result<Runtime> {
     })
 }
 
-/// Bound CPU work per request. Prefer complete sentences, then whole words.
+pub(super) const SEGMENT_LIMIT: usize = 144;
+
+/// Get the first sentence playing early. Keep longer follow-up segments so
+/// normal phrases are not split into many independent utterances.
 pub fn segments(mut text: &str) -> impl Iterator<Item = &str> {
-    const LIMIT: usize = 144;
+    let mut first = true;
     std::iter::from_fn(move || {
         text = text.trim_start();
         if text.is_empty() {
             return None;
         }
-        let mut end = text.len().min(LIMIT);
+        let opening = std::mem::take(&mut first);
+        let mut end = text.len().min(if opening { 64 } else { SEGMENT_LIMIT });
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -130,6 +134,8 @@ pub fn segments(mut text: &str) -> impl Iterator<Item = &str> {
                 .find(|(i, c)| *c != "." || text[i + 1..].starts_with(char::is_whitespace))
             {
                 end = i + c.len();
+            } else if text.len() <= SEGMENT_LIMIT {
+                end = text.len();
             } else if let Some(i) = head.rfind(char::is_whitespace) {
                 end = i;
             }

@@ -57,6 +57,7 @@ fn main() {
         "AVFoundation",
         "ApplicationServices",
         "ScreenCaptureKit",
+        "ServiceManagement",
         "Vision",
         "CoreGraphics",
         "Foundation",

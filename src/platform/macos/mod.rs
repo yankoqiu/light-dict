@@ -10,6 +10,9 @@ use std::{
     sync::OnceLock,
 };
 unsafe extern "C" {
+    fn ld_login_launch() -> bool;
+    fn ld_startup_enabled() -> bool;
+    fn ld_set_startup(enabled: bool) -> i32;
     fn ld_watch(send: extern "C" fn(i32, i32, i32, i32, i32));
     fn ld_stop();
     fn ld_authorize() -> bool;
@@ -24,6 +27,20 @@ unsafe extern "C" {
     fn ld_speaking(cancel: bool) -> bool;
     fn ld_play_wav(bytes: *const u8, length: usize) -> bool;
     fn ld_recognize(x: i32, y: i32, w: i32, h: i32, pick: bool) -> *mut c_char;
+}
+pub fn login_launch() -> bool {
+    // Called once on AppKit's main thread during launch.
+    unsafe { ld_login_launch() }
+}
+pub fn startup_enabled() -> Result<bool> {
+    Ok(unsafe { ld_startup_enabled() })
+}
+pub fn set_startup(enabled: bool) -> Result<()> {
+    match unsafe { ld_set_startup(enabled) } {
+        0 => Ok(()),
+        1 => Err("请在系统设置的「登录项」中允许轻词启动"),
+        _ => Err("无法更改登录项，请确认轻词已安装到「应用程序」"),
+    }
 }
 static TX: OnceLock<async_channel::Sender<Gesture>> = OnceLock::new();
 extern "C" fn forward(kind: i32, x: i32, y: i32, a: i32, b: i32) {

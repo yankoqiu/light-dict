@@ -346,6 +346,9 @@ fn dismiss_lookup(root: &Root, cx: &mut App) -> bool {
 
 pub fn run() {
     gpui_platform::application().run(|cx| {
+        let background = std::env::args_os().any(|a| a == "--tray");
+        #[cfg(target_os = "macos")]
+        let background = background || native::login_launch();
         gpui_component::init(cx);
         gpui_component::set_locale("zh-CN");
         cx.set_quit_mode(QuitMode::Explicit);
@@ -410,7 +413,9 @@ pub fn run() {
         if tray.is_none() {
             warning = Some("托盘不可用，关闭窗口将退出程序")
         }
-        if warning.is_some() || !std::env::args_os().any(|a| a == "--tray") {
+        // Defer shortcut warnings until the first user action on a login launch.
+        // Without a tray, keep the window reachable even if hotkeys failed.
+        if !background || tray.is_none() {
             let _ = tx.try_send(Command::Search);
         }
         let services = Arc::new(Services::default());

@@ -350,7 +350,7 @@ impl Editor {
         }
         p
     }
-    pub(super) fn general(&self, s: &Settings, cx: &Context<Panel>) -> Div {
+    pub(super) fn general(&self, s: &Settings, startup: Result<bool>, cx: &Context<Panel>) -> Div {
         let c = palette(cx);
         let recording = self.recording.as_ref().map(|r| r.0);
         let registered = Recording::active(cx, self.recording.as_ref().map(|r| &r.1));
@@ -458,16 +458,34 @@ impl Editor {
             row()
                 .gap_3()
                 .px_3()
-                .h(px(48.))
+                .h(px(40.))
                 .child(icon(g, 18., c.accent))
                 .child(div().flex_1().child(title))
         };
+        let startup_row = pref_row(Glyph::Power, "开机自启");
+        let startup_row = match startup {
+            Ok(on) => startup_row
+                .child(small(cx, "登录后在后台运行"))
+                .child(toggle("startup", on, s.motion, cx, Panel::toggle_startup)),
+            Err(message) => startup_row.child(small(cx, message)).child(button(
+                "retry-startup",
+                "重试",
+                false,
+                cx,
+                |p, _, cx| {
+                    p.refresh_startup();
+                    cx.notify();
+                },
+            )),
+        };
         column()
             .gap_3()
-            .child(heading("外观与发音"))
+            .child(heading("启动、外观与发音"))
             .child(
                 well(cx)
                     .mb_2()
+                    .child(startup_row)
+                    .child(rule(cx))
                     .child(pref_row(Glyph::Appearance, "外观").child(appearance))
                     .child(rule(cx))
                     .child(pref_row(Glyph::Palette, "主题色").child(color_choices(
@@ -624,6 +642,30 @@ impl Panel {
             self.preference(cx, |s| s.accent_display = a)
         }
     }
+    // The OS owns this preference. Refresh when returning from system settings,
+    // never on every render, and keep previews isolated from real login items.
+    pub(super) fn refresh_startup(&mut self) {
+        if self.editor.is_some() && self.page == Page::General && !self.services.preview {
+            self.startup = native::startup_enabled();
+        }
+    }
+
+    pub(super) fn toggle_startup(&mut self, cx: &mut Context<Self>) {
+        let Ok(on) = self.startup else { return };
+        if self.services.preview {
+            self.startup = Ok(!on);
+            return;
+        }
+        let result = native::set_startup(!on);
+        self.refresh_startup();
+        let message = match (result, self.startup) {
+            (Err(error), _) | (_, Err(error)) => error,
+            (Ok(()), Ok(current)) if current == on => "开机自启状态未改变，请检查系统设置",
+            _ => "",
+        };
+        self.flash(message, cx);
+    }
+
     pub(super) fn preference(
         &mut self,
         cx: &mut Context<Self>,

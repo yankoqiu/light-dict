@@ -283,7 +283,12 @@ impl Panel {
                 self.original.clear();
                 self.input.update(cx, |s, cx| s.set_value("", w, cx));
             }
-            (68, 0) => self.navigate(Page::General, w, cx),
+            (68, 0) => {
+                self.navigate(Page::General, w, cx);
+                assert_eq!(self.startup, Ok(false));
+                self.toggle_startup(cx);
+                assert_eq!(self.startup, Ok(true));
+            }
             (68, 1) => self.navigate(Page::Updates, w, cx),
             (68, 2) => self.config.auto_check_updates = true,
             (68, 3) => self.preview_speech(53, w, cx),
@@ -291,6 +296,9 @@ impl Panel {
             (68, 5) => {
                 self.config.motion = false;
                 self.navigate(Page::General, w, cx);
+                assert_eq!(self.startup, Ok(true));
+                self.toggle_startup(cx);
+                assert_eq!(self.startup, Ok(false));
             }
             (69, 0 | 2 | 4) => {
                 self.config.motion = step != 4;

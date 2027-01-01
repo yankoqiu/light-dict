@@ -1,5 +1,7 @@
 //! A worker owns one locale's native engine. Requests and WAV audio only travel
 //! over pipes. A locale change, cancellation or 30s of inactivity unloads it.
+//! A small, process-local replay buffer survives idle worker shutdown.
+mod cache;
 use super::{Voice, offline};
 use crate::Result;
 use std::{
@@ -19,9 +21,17 @@ const FAILED: &str = "Kokoro 合成失败，请检查语音包或缩短文本";
 const MAX: usize = 64 * 1024 * 1024;
 
 const IDLE: Duration = Duration::from_secs(30);
-static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+static STATE: Mutex<State> = Mutex::new(State {
+    worker: None,
+    clips: cache::Clips::new(),
+});
+struct State {
+    worker: Option<Worker>,
+    clips: cache::Clips,
+}
 struct Worker {
     child: std::process::Child,
+    path: std::path::PathBuf,
     voice: Voice,
     last: Instant,
 }
@@ -33,8 +43,9 @@ impl Drop for Worker {
 }
 
 pub fn unload() -> Result<()> {
-    let mut slot = WORKER.try_lock().map_err(|_| "请在语音合成结束后重试")?;
-    *slot = None;
+    let mut state = STATE.try_lock().map_err(|_| "请在语音合成结束后重试")?;
+    state.worker = None;
+    state.clips = cache::Clips::new();
     Ok(())
 }
 
@@ -43,14 +54,16 @@ fn reap_idle(pid: u32) {
         let mut wait = IDLE;
         loop {
             std::thread::sleep(wait);
-            let Ok(mut slot) = WORKER.lock() else { break };
-            let Some(worker) = slot.as_mut() else { break };
+            let Ok(mut state) = STATE.lock() else { break };
+            let Some(worker) = state.worker.as_mut() else {
+                break;
+            };
             if worker.child.id() != pid {
                 break;
             }
             wait = IDLE.saturating_sub(worker.last.elapsed());
             if wait.is_zero() {
-                *slot = None;
+                state.worker = None;
                 break;
             }
         }
@@ -99,11 +112,18 @@ fn request(
     stop: &AtomicBool,
 ) -> Result<Vec<u8>> {
     let (sid, _) = voice.speaker(male);
-    let mut slot = WORKER.lock().map_err(|_| FAILED)?;
-    if slot
-        .as_mut()
-        .is_none_or(|w| w.voice != voice || !matches!(w.child.try_wait(), Ok(None)))
-    {
+    // Check for a replay before starting a worker or changing its voice.
+    let mut state = STATE.lock().map_err(|_| FAILED)?;
+    if stop.load(Ordering::Relaxed) {
+        return Err("已停止朗读");
+    }
+    if let Some(audio) = state.clips.get(path, sid, text) {
+        return Ok(audio);
+    }
+    let slot = &mut state.worker;
+    if slot.as_mut().is_none_or(|w| {
+        w.voice != voice || w.path != path || !matches!(w.child.try_wait(), Ok(None))
+    }) {
         *slot = None;
         #[cfg(not(test))]
         let exe = std::env::current_exe().map_err(|_| FAILED)?;
@@ -127,6 +147,7 @@ fn request(
         reap_idle(child.id());
         *slot = Some(Worker {
             child,
+            path: path.to_owned(),
             voice,
             last: Instant::now(),
         });
@@ -150,6 +171,7 @@ fn request(
                 worker.child.stdin = Some(input);
                 worker.child.stdout = Some(output);
                 worker.last = Instant::now();
+                state.clips.insert(path, sid, text, &bytes);
                 return Ok(bytes);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -375,6 +397,15 @@ impl Engine {
 }
 
 fn wav(samples: &[f32]) -> Vec<u8> {
+    // Kokoro can prefix short words with hundreds of ms of near-silence.
+    // Keep 50 ms before the first quiet onset, including soft consonants.
+    let start = samples
+        .iter()
+        .position(|v| v.abs() >= 0.0015)
+        .unwrap_or_default()
+        .saturating_sub(1200)
+        .min(9600);
+    let samples = &samples[start..];
     let size = samples.len() as u32 * 2;
     let mut bytes = Vec::with_capacity(44 + size as usize);
     bytes.extend_from_slice(b"RIFF");
@@ -388,6 +419,45 @@ fn wav(samples: &[f32]) -> Vec<u8> {
         bytes.extend_from_slice(&((sample.clamp(-1., 1.) * 32767.) as i16).to_le_bytes());
     }
     bytes
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires the installed Kokoro pack and a built worker, no sound output"]
+fn replay_without_restarting_worker() {
+    let root = std::path::PathBuf::from(std::env::var_os("LIGHTDICT_TEST_ROOT").unwrap());
+    let voice = Voice::English(super::Accent::Uk);
+    let stop = AtomicBool::new(false);
+    let start = Instant::now();
+    let first = synthesize(&root, "name", voice, false, &stop).unwrap();
+    println!("Cold word ready in {:?}", start.elapsed());
+    assert!(first.len() > 4800);
+    // Let the real idle timer expire, then verify that replay needs no model.
+    assert!(STATE.lock().unwrap().worker.is_some());
+    std::thread::sleep(IDLE + Duration::from_secs(1));
+    assert!(STATE.lock().unwrap().worker.is_none());
+    let start = Instant::now();
+    let second = synthesize(&root, "name", voice, false, &stop).unwrap();
+    println!("Replay ready in {:?}", start.elapsed());
+    let restarted = STATE.lock().unwrap().worker.is_some();
+    unload().unwrap();
+    assert!(!restarted, "replay loaded the entire model a second time");
+    assert_eq!(first.len(), second.len());
+    assert!(first == second);
+}
+
+#[cfg(test)]
+#[test]
+fn trims_only_leading_silence_and_preserves_the_attack() {
+    let mut samples = vec![0.; 9_600];
+    samples[4_800] = 0.002;
+    samples[5_000] = 0.5;
+    let data = wav(&samples);
+    assert_eq!(data.len(), 44 + 2 * 6_000);
+    assert_eq!(u32::from_le_bytes(data[40..44].try_into().unwrap()), 12_000);
+    assert_eq!(&data[44..], &wav(&samples[3_600..])[44..]);
+    assert_eq!(wav(&[0.; 32]).len(), 44 + 64);
+    assert_eq!(wav(&[0.2; 32]).len(), 44 + 64);
 }
 
 #[cfg(all(test, windows))]

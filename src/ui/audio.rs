@@ -24,6 +24,45 @@ impl Drop for Playback {
     }
 }
 
+fn play_offline(text: String, voice: Voice, male: bool, stop: &Arc<AtomicBool>) -> Result<()> {
+    let root = light_dict::data_dir()?;
+    let Some(head) = offline::segments(&text).next() else {
+        return Ok(());
+    };
+    let first = engine::synthesize(&root, head, voice, male, stop)?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    if head.len() == text.trim().len() {
+        return native::play_wav(&first, stop);
+    }
+
+    // A rendezvous channel limits work to one segment ahead. Dropping the
+    // receiver on stop or playback failure releases a blocked producer.
+    let (send, ready) = std::sync::mpsc::sync_channel(0);
+    let cancel = stop.clone();
+    std::thread::spawn(move || {
+        for part in offline::segments(&text).skip(1) {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let audio = engine::synthesize(&root, part, voice, male, &cancel);
+            let failed = audio.is_err();
+            if send.send(audio).is_err() || failed {
+                break;
+            }
+        }
+    });
+    native::play_wav(&first, stop)?;
+    for audio in ready {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        native::play_wav(&audio?, stop)?;
+    }
+    Ok(())
+}
+
 impl Panel {
     pub(super) fn refresh_voices(&self) {
         let tx = self.updates.clone();
@@ -88,24 +127,7 @@ impl Panel {
                 let bytes = match config.provider {
                     Provider::System => return native::speak(&text, voice, &stop),
                     Provider::Kokoro => {
-                        let root = light_dict::data_dir()?;
-                        for chunk in offline::segments(&text) {
-                            if stop.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            let bytes = engine::synthesize(
-                                &root,
-                                chunk,
-                                voice,
-                                config.male[voice.index()],
-                                &stop,
-                            )?;
-                            if stop.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            native::play_wav(&bytes, &stop)?;
-                        }
-                        return Ok(());
+                        return play_offline(text, voice, config.male[voice.index()], &stop);
                     }
                     Provider::Api => services
                         .runtime()?

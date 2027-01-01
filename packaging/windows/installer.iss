@@ -1,5 +1,5 @@
 ; Builds the Windows installer from target\release\light-dict.exe. Needs Inno Setup 6.3+.
-;   iscc /DAppVersion=0.3.3 packaging\windows\installer.iss
+;   iscc /DAppVersion=0.3.4 packaging\windows\installer.iss
 #ifndef AppVersion
   #error AppVersion is not defined
 #endif
@@ -44,3 +44,18 @@ Name: "{autodesktop}\轻词 LightDict"; Filename: "{app}\light-dict.exe"; Tasks:
 
 [Run]
 Filename: "{app}\light-dict.exe"; Description: "{cm:LaunchProgram,轻词 LightDict}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Command: String;
+  RunKey: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
+    if RegQueryStringValue(HKCU, RunKey, 'LightDict', Command) then
+      if CompareText(Command, ExpandConstant('"{app}\light-dict.exe" --tray')) = 0 then
+        RegDeleteValue(HKCU, RunKey, 'LightDict');
+  end;
+end;

@@ -339,7 +339,7 @@ impl Panel {
                     )
                     .child(small(
                         cx,
-                        "首次播放时加载模型，连续朗读可复用，空闲 30 秒后释放内存。",
+                        "点击朗读或试听时才加载模型，空闲 30 秒后释放。重播可直接使用缓存。",
                     ))
                     .children(Voice::ALL.map(|voice| {
                         let i = voice.index();

@@ -81,6 +81,7 @@ pub struct Panel {
     services: Arc<Services>,
     jobs: Jobs,
     pub(crate) config: Settings,
+    startup: Result<bool>,
     editor: Option<Editor>,
     return_size: Option<Size<Pixels>>,
     source: Source,
@@ -235,6 +236,7 @@ impl Panel {
             services,
             jobs: Jobs::default(),
             config,
+            startup: Ok(false),
             editor,
             return_size: None,
             source: launch.source,
@@ -272,6 +274,7 @@ impl Panel {
             browser: None,
             transition: 0,
         };
+        this.refresh_startup();
         if launch.library {
             this.watch_download(cx);
         }
@@ -294,6 +297,7 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         if active {
+            self.refresh_startup();
             if self.voices.is_some() && !self.services.preview {
                 self.refresh_voices();
             }
@@ -345,6 +349,7 @@ impl Panel {
         let e = Editor::new(&self.config, w, cx);
         w.focus(&e.focus, cx);
         self.editor = Some(e);
+        self.refresh_startup();
         self.apply_floating(w, cx);
         cx.notify();
     }
@@ -609,6 +614,7 @@ impl Panel {
             }
         }
         self.page = page;
+        self.refresh_startup();
         if let Some(ed) = &self.editor {
             ed.protect_key(w, cx);
             w.focus(&ed.focus, cx);
@@ -767,7 +773,7 @@ impl Panel {
             Page::General => (
                 div().child("常规设置"),
                 false,
-                e.general(&self.config, cx),
+                e.general(&self.config, self.startup, cx),
                 "general-page",
             ),
             Page::Services if e.form_open => (

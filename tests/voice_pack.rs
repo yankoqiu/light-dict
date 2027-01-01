@@ -18,6 +18,19 @@ fn long_offline_text_is_read_in_bounded_segments() {
 }
 
 #[test]
+fn starts_long_text_at_an_early_natural_pause() {
+    let english = "Can you hear me? We can start the next part of the recording in a moment, once everyone is ready.";
+    let chunks: Vec<_> = offline::segments(english).collect();
+    assert_eq!(chunks[0], "Can you hear me?");
+    assert_eq!(chunks.join(" "), english);
+    let chinese = "今天的天气不错。我们一会儿一起去公园散步，然后再去图书馆看书。";
+    let parts: Vec<_> = offline::segments(chinese).collect();
+    assert_eq!(parts[0], "今天的天气不错。");
+    assert_eq!(parts.concat(), chinese);
+    assert_eq!(offline::segments("The price is 3.14.").count(), 1);
+}
+
+#[test]
 fn cancellation_does_not_publish_a_partial_pack() {
     let dir = tempfile::tempdir().unwrap();
     let job = offline::Download::default();

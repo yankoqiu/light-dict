@@ -30,6 +30,7 @@ pub(super) enum Glyph {
     Book,
     Retry,
     Search,
+    Power,
     Appearance,
     Palette,
     Settings,
@@ -70,6 +71,7 @@ pub(super) fn icon(g: Glyph, side: f32, color: u32) -> Svg {
         }
         Retry => "M4 10a8.25 8.25 0 1 1 1.3 7M4 4v6h6",
         Search => "M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M15.5 15.5 21 21",
+        Power => "M12 2v10M6.5 5.5a8.5 8.5 0 1 0 11 0",
         Appearance => {
             "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 3v18m0-15 4 1m-4 2 6 1m-6 2 6 1m-6 2 5 1m-5 2 2 .5"
         }

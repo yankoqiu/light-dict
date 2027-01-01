@@ -2,8 +2,37 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <ServiceManagement/ServiceManagement.h>
 #import <Vision/Vision.h>
 #include <stdbool.h>
+
+// Read the launch event while AppKit is delivering applicationDidFinishLaunching.
+bool ld_login_launch(void) {
+    NSAppleEventDescriptor *event = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+    return event.eventID == kAEOpenApplication &&
+           [event paramDescriptorForKeyword:keyAEPropData].enumCodeValue == keyAELaunchedAsLogInItem;
+}
+
+bool ld_startup_enabled(void) {
+    return SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
+}
+
+int ld_set_startup(bool enabled) {
+    SMAppService *service = SMAppService.mainAppService;
+    if (enabled == ld_startup_enabled()) return 0;
+    if (service.status != SMAppServiceStatusRequiresApproval) {
+        if (enabled) {
+            [service registerAndReturnError:nil];
+        } else {
+            [service unregisterAndReturnError:nil];
+        }
+    }
+    if (enabled && service.status == SMAppServiceStatusRequiresApproval) {
+        [SMAppService openSystemSettingsLoginItems];
+        return 1;
+    }
+    return enabled == ld_startup_enabled() ? 0 : 2;
+}
 
 // CGEvent / AX use points measured downwards from the main screen's top left.
 // AppKit uses an upward Y axis. The conversion preserves negative monitor origins.
