@@ -20,16 +20,25 @@ impl Panel {
         {
             results = results.child(self.results(cx));
         }
-        body.child(appear(
+        body.child(motion::enter(
             results,
             ("lookup", self.transition),
             self.config.motion,
+            if self.entry_step == 0 {
+                point(0., 3.)
+            } else {
+                point(self.entry_step as f32 * 8., 0.)
+            },
         ))
     }
     fn results(&self, cx: &Context<Self>) -> Div {
         let mut out = column();
         if let Some(analysis) = &self.analysis {
-            out = out.child(self.analysis_card(analysis, cx));
+            out = out.child(appear(
+                self.analysis_card(analysis, cx),
+                "dictionary-lesson",
+                self.config.motion,
+            ));
         }
         out.when(self.busy && self.sense.is_none(), |s| {
             s.child(row().child(small(cx, "正在处理…")).child(button(

@@ -6,7 +6,7 @@ mod selection;
 mod speech;
 use crate::{Result, pick::*};
 pub use capture::{recognize, worker};
-pub use mouse::{Hook, card, fit_expansion, resize_card, select, set_floating, watch};
+pub use mouse::{Hook, card, resize_card, resize_panel, select, set_floating, watch};
 pub use selection::{selected_text, selection_target};
 pub use speech::{play_wav, speak, voices};
 use std::ptr::null_mut;

@@ -310,6 +310,7 @@ impl Panel {
             .child(toggle(
                 control("enabled", b),
                 info.enabled,
+                self.config.motion,
                 cx,
                 move |p, cx| {
                     let result = p.services.library().and_then(|mut lib| lib.toggle(b));
@@ -347,15 +348,12 @@ impl Panel {
             details = details
                 .child(small(cx, state))
                 .when(job.total_bytes() > 0, |v| {
-                    v.child(
-                        div().h(px(4.)).bg(rgb(c.soft)).rounded_full().child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .w(relative(fraction))
-                                .bg(rgb(c.accent)),
-                        ),
-                    )
+                    v.child(motion::progress(
+                        control("progress", b),
+                        fraction,
+                        self.config.motion,
+                        cx,
+                    ))
                 });
         } else {
             let description = source.map_or_else(|| b.description(), |s| s.edition.as_str());

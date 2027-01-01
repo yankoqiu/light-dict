@@ -1064,6 +1064,8 @@ pub fn smoke_test() {
                 && std::env::var_os("LIGHTDICT_PREVIEW_LEARNING").is_some();
             let voices_only = std::env::var_os("LIGHTDICT_PREVIEW_VOICES").is_some();
             let updates_only = std::env::var_os("LIGHTDICT_PREVIEW_UPDATES").is_some();
+            let motion_only = cfg!(feature = "visual-tests")
+                && std::env::var_os("LIGHTDICT_PREVIEW_MOTION").is_some();
             let sense_only = cfg!(feature = "visual-tests")
                 && std::env::var_os("LIGHTDICT_PREVIEW_SENSE").is_some();
             let personal_preview = std::env::var_os("LIGHTDICT_PREVIEW_PERSONAL");
@@ -1076,6 +1078,7 @@ pub fn smoke_test() {
             if !learning_only
                 && !voices_only
                 && !updates_only
+                && !motion_only
                 && !sense_only
                 && personal_preview.is_none()
                 && article_preview.is_none()
@@ -1098,7 +1101,9 @@ pub fn smoke_test() {
                 );
                 preview
             });
-            let pages: &[i32] = if sense_only {
+            let pages: &[i32] = if motion_only {
+                &[67, 68, 69]
+            } else if sense_only {
                 &[63, 64, 65, 66]
             } else if updates_only {
                 &[62]
@@ -1129,7 +1134,7 @@ pub fn smoke_test() {
                     services
                 };
                 let dimensions = match page {
-                    2 | 3 | 7..=10 | 53..=56 | 62 => crate::ui::preferences_size(),
+                    2 | 3 | 7..=10 | 53..=56 | 62 | 68 => crate::ui::preferences_size(),
                     _ => crate::ui::search_size(),
                 };
                 let bounds = cx.update(|cx| Bounds::centered(None, dimensions, cx));
@@ -1146,7 +1151,7 @@ pub fn smoke_test() {
                         let launch = Launch {
                             source: if pick { Source::Pick } else { Source::Input },
                             anchor: pick.then_some(CardAnchor::Word(Point::default())),
-                            settings: matches!(page, 2 | 3 | 7..=10 | 53..=56 | 62),
+                            settings: matches!(page, 2 | 3 | 7..=10 | 53..=56 | 62 | 68),
                             updates: page == 62,
                             library: matches!(page, 7 | 8),
                             text: match page {
@@ -1364,6 +1369,74 @@ pub fn smoke_test() {
                     }
                 })
                 .expect("window stayed open");
+                #[cfg(feature = "visual-tests")]
+                if motion_only {
+                    let view = panel.borrow().as_ref().unwrap().upgrade().unwrap();
+                    let capture = std::env::var_os("LIGHTDICT_MOTION_TIMING").is_none();
+                    let mut previous = 0.;
+                    for step in 0..=if page == 67 { 6 } else { 5 } {
+                        let before = h.update(cx, |_, w, cx| {
+                            let count = view.read(cx).resize_stats().0;
+                            view.update(cx, |p, cx| p.preview_motion(page, step, w, cx));
+                            count
+                        })
+                        .unwrap();
+                        let mut captures = Vec::new();
+                        for wait in [60, 300] {
+                            if page == 69 && step == 2 && wait == 300 {
+                                // Reverse direction while the settings page is still opening.
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(wait))
+                                .await;
+                            cx.update_window(h.into(), |_, w, cx| {
+                                let [desired, footer, height, actual] = view.read(cx).scan_geometry(w);
+                                let (count, active) = view.read(cx).resize_stats();
+                                let changes = count - before;
+                                let width = f32::from(w.viewport_size().width);
+                                if page != 68 {
+                                    eprintln!("{page}/{step} +{wait}ms: {width}x{height} footer={footer} target={desired} resizes={changes} active={active}");
+                                }
+                                if wait == 300 {
+                                    assert!(!active);
+                                    assert!(changes <= if page == 69 { 12 } else { 10 });
+                                }
+                                if page == 69 && wait == 300 {
+                                    let target = if step % 2 == 0 {
+                                        crate::ui::preferences_size()
+                                    } else {
+                                        crate::ui::search_size()
+                                    };
+                                    assert!((width - f32::from(target.width)).abs() < 2.);
+                                    assert!((height - f32::from(target.height)).abs() < 2.);
+                                    assert!((actual - height).abs() < 2.);
+                                    if step >= 4 {
+                                        assert!(changes <= 1);
+                                    }
+                                }
+                                if page == 67 && wait == 300 {
+                                    assert!(
+                                        (height - desired).abs() < 2.
+                                            && (height - actual).abs() < 2.
+                                            && (height - footer).abs() < 2.
+                                    );
+                                    if step == 2 {
+                                        assert!(f32::abs(previous - height) < 2.);
+                                    }
+                                    previous = height;
+                                }
+                                if capture && (page != 69 || step < 2) {
+                                    captures.push((wait, w.render_to_image().unwrap()));
+                                }
+                            })
+                            .unwrap();
+                        }
+                        for (wait, image) in captures {
+                            image.save(format!("target/motion-{page}-{step}-{wait}.png")).unwrap();
+                        }
+                    }
+                }
                 #[cfg(feature = "visual-tests")]
                 if matches!(page, 63 | 64 | 66) {
                     let view = panel.borrow().as_ref().unwrap().upgrade().unwrap();

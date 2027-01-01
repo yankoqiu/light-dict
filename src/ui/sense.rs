@@ -112,6 +112,7 @@ impl Composer {
 impl Panel {
     pub(super) fn discard_sense(&mut self) {
         if self.sense.take().is_some() {
+            self.reader.reveal_end.set(false);
             self.stop_request();
         }
     }
@@ -161,7 +162,7 @@ impl Panel {
                 input.select_all(w, cx);
             }
         });
-        self.reader.scroll.scroll_to_bottom();
+        self.reader.reveal_end.set(true);
     }
 
     pub(super) fn context_changed(&mut self, cx: &App) {
@@ -201,7 +202,7 @@ impl Panel {
         sense.error = None;
         self.input.update(cx, |s, cx| s.focus(w, cx));
         self.start(profile.clone(), request);
-        self.reader.scroll.scroll_to_bottom();
+        self.reader.reveal_end.set(true);
     }
 
     pub(super) fn finish_sense(&mut self, result: Result<Reply>) {
@@ -211,14 +212,14 @@ impl Panel {
             Err(error) => sense.error = Some(error),
             _ => sense.error = Some("解析失败，请重试"),
         }
-        self.reader.scroll.scroll_to_bottom();
+        self.reader.reveal_end.set(true);
     }
 
     pub(super) fn edit_sense(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(sense) = &mut self.sense {
             sense.result = None;
             self.context.update(cx, |s, cx| s.focus(w, cx));
-            self.reader.scroll.scroll_to_bottom();
+            self.reader.reveal_end.set(true);
         }
     }
 
@@ -229,23 +230,6 @@ impl Panel {
         let c = palette(cx);
         let text = self.context.read(cx).value();
         let card = column().w_full().rounded_lg().gap_2().p_3().bg(rgb(c.wash));
-        if self.busy {
-            return card.child(
-                row()
-                    .child(icon(Glyph::Spark, 15., c.accent))
-                    .child(
-                        small(cx, format!("正在解析「{}」…", sense.word))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(button("sense-stop", "停止", false, cx, |p, w, cx| {
-                        p.stop_request();
-                        p.edit_sense(w, cx);
-                    })),
-            );
-        }
-
         let mut header = row()
             .gap_1p5()
             .child(icon(Glyph::Spark, 15., c.accent))
@@ -270,7 +254,9 @@ impl Panel {
         } else {
             sense.examples.first().map(|(s, _)| ("用词典例句", s))
         };
-        if let Some((label, next)) = choice {
+        if !self.busy
+            && let Some((label, next)) = choice
+        {
             let next = next.clone();
             header = header.child(
                 small(cx, label)
@@ -284,7 +270,7 @@ impl Panel {
                     })),
             );
         }
-        if original || example.is_some() {
+        if !self.busy && (original || example.is_some()) {
             let draft = sense.draft.clone();
             header = header.child(
                 small(
@@ -321,6 +307,7 @@ impl Panel {
             })
             .child(
                 Textarea::new(&self.context)
+                    .readonly(self.busy)
                     .with_size(gpui_component::Size::Small)
                     .appearance(false)
                     .bordered(false)
@@ -341,7 +328,26 @@ impl Panel {
         let mut footer = row()
             .flex_wrap()
             .child(small(cx, hint).flex_1().min_w(px(80.)));
-        if self.config.selected(Action::WordSense).is_err() && !self.services.preview {
+        if self.busy {
+            // Preserve the editor height and the sentence while the reply is pending.
+            footer = row()
+                .child(
+                    small(
+                        cx,
+                        if sense.word_only {
+                            "正在讲解单词…"
+                        } else {
+                            "正在解析这句…"
+                        },
+                    )
+                    .flex_1()
+                    .text_color(rgb(c.accent)),
+                )
+                .child(button("sense-stop", "停止", false, cx, |p, w, cx| {
+                    p.stop_request();
+                    p.edit_sense(w, cx);
+                }));
+        } else if self.config.selected(Action::WordSense).is_err() && !self.services.preview {
             footer = footer.child(button(
                 "setup-sense",
                 "设置 AI 讲解",

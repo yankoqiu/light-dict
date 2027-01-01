@@ -258,20 +258,44 @@ impl Panel {
         use DefinitionView::*;
         let c = palette(cx);
         let view = self.definition_view;
-        let tabs = row().gap_1().children(
+        const SHORT: f32 = 46.;
+        const LONG: f32 = 70.;
+        const GAP: f32 = 4.;
+        let target = match view {
+            Brief => 0.,
+            Details => SHORT + GAP,
+            Full => SHORT + LONG + 2. * GAP,
+        };
+        let marker = motion::glide(
+            div()
+                .absolute()
+                .top_0()
+                .h(px(25.))
+                .rounded_md()
+                .bg(rgb(c.tint)),
+            "definition-marker",
+            target,
+            self.config.motion,
+            |v, x| {
+                let width = SHORT + (LONG - SHORT) * (x / (SHORT + GAP)).clamp(0., 1.);
+                v.left(px(x)).w(px(width))
+            },
+        );
+        let tabs = row().relative().gap(px(GAP)).child(marker).children(
             [(Brief, "简明"), (Details, "详细释义"), (Full, "词典全文")].map(|(mode, title)| {
                 row()
                     .id(title)
                     .rounded_md()
-                    .px_2()
+                    .w(px(if mode == Brief { SHORT } else { LONG }))
+                    .justify_center()
                     .h(px(25.))
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(rgb(if view == mode { c.accent } else { c.muted }))
-                    .when(view == mode, |v| {
-                        v.bg(rgb(c.tint)).font_weight(FontWeight::SEMIBOLD)
+                    .when(view == mode, |v| v.font_weight(FontWeight::SEMIBOLD))
+                    .when(view != mode, |v| {
+                        v.hover(move |s| s.text_color(rgb(c.accent)))
                     })
-                    .hover(move |v| v.bg(rgb(c.tint)))
                     .child(title)
                     .on_click(cx.listener(move |p, _, _, cx| {
                         p.definition_view = mode;
@@ -305,6 +329,11 @@ impl Panel {
                     .object_fit(ObjectFit::Contain),
             );
         }
-        block.child(content)
+        block.child(motion::swap(
+            content,
+            "definition-body",
+            view as usize,
+            self.config.motion,
+        ))
     }
 }

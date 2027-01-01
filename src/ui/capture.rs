@@ -128,7 +128,7 @@ impl Panel {
 
     #[cfg(feature = "visual-tests")]
     pub(crate) fn scan_geometry(&self, w: &Window) -> [f32; 4] {
-        let desired = self.measured.get().0 as f32;
+        let desired = self.measured.get().measurement.map_or(0., |m| m.0 as f32);
         let footer = f32::from(self.reader.scroll.bounds().bottom()) + FOOT;
         let viewport = f32::from(w.viewport_size().height);
         #[cfg(windows)]

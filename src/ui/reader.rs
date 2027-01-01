@@ -57,6 +57,7 @@ pub(super) struct Reader {
     lookup: Option<Lookup>,
     sequence: u64,
     pub(super) scroll: ScrollHandle,
+    pub(super) reveal_end: std::rc::Rc<std::cell::Cell<bool>>,
     before_lookup: Point<Pixels>,
 }
 
@@ -81,14 +82,14 @@ impl Reader {
             Err(e) => word.status = e,
             _ => word.status = "已启用的词典中没有这个词",
         }
-        self.scroll.scroll_to_bottom();
+        self.reveal_end.set(true);
     }
     fn cycle(&mut self, by: isize) {
         if let Some(word) = &mut self.lookup
             && word.items.len() > 1
         {
             word.index = (word.index as isize + by).rem_euclid(word.items.len() as isize) as usize;
-            self.scroll.scroll_to_bottom();
+            self.reveal_end.set(true);
         }
     }
 }
@@ -107,6 +108,7 @@ impl Panel {
         self.discard_sense();
         self.playback = None;
         self.reader.clear_hover();
+        self.reader.reveal_end.set(false);
         self.reader.scroll.set_offset(self.reader.before_lookup);
         self.definition_view = DefinitionView::Brief;
         cx.notify();
@@ -142,7 +144,7 @@ impl Panel {
             index: 0,
             status: "正在查词…",
         });
-        self.reader.scroll.scroll_to_bottom();
+        self.reader.reveal_end.set(true);
         let tx = self.updates.clone();
         let services = self.services.clone();
         if self.voices.is_none() {
@@ -554,7 +556,12 @@ impl Panel {
                             .map(|&a| self.audio_pill(entry, a, cx)),
                     ),
                 )
-                .child(self.definitions(entry, cx));
+                .child(motion::swap(
+                    self.definitions(entry, cx),
+                    "inline-entry",
+                    lookup.index,
+                    self.config.motion,
+                ));
         } else {
             panel = panel.child(small(cx, lookup.status))
         }
@@ -694,10 +701,11 @@ impl Panel {
         let c = palette(cx);
         if !self.translation.is_empty() {
             let translated = div().w_full().child(self.translated_text(cx));
-            text = text.child(appear(
+            text = text.child(motion::enter(
                 translated,
                 ("translated", self.transition),
                 self.config.motion,
+                point(0., 0.),
             ));
         }
         if self.busy && self.sense.is_none() {
@@ -763,7 +771,11 @@ impl Panel {
             );
         }
         if let Some(analysis) = &self.analysis {
-            text = text.child(self.analysis_card(analysis, cx));
+            text = text.child(appear(
+                self.analysis_card(analysis, cx),
+                "lesson",
+                self.config.motion,
+            ));
         }
         text
     }
@@ -773,6 +785,7 @@ impl Panel {
         let body = column()
             .flex_shrink_0()
             .w_full()
+            .when_some(self.measured.get().page_size(), |v, s| v.w(s.width))
             .gap_3()
             .px_5()
             .pt_1()
@@ -791,7 +804,16 @@ impl Panel {
             ));
         }
         if let Some(sense) = &self.sense {
-            text = text.child(self.sense_card(sense, cx));
+            text = text.child(motion::enter(
+                self.sense_card(sense, cx),
+                if sense.editing() {
+                    "sense-input"
+                } else {
+                    "sense-result"
+                },
+                self.config.motion,
+                point(0., if sense.editing() { 0. } else { 3. }),
+            ));
         }
         let scroller = self
             .fitted_body(text, cx)

@@ -49,7 +49,7 @@ fn segmented<T: Copy + Eq + 'static>(
         .iter()
         .position(|(a, _)| selected == *a)
         .unwrap_or(2);
-    let left = px(3. + index as f32 * WIDTH);
+    let left = 3. + index as f32 * WIDTH;
     let marker = div()
         .absolute()
         .top(px(3.))
@@ -58,19 +58,7 @@ fn segmented<T: Copy + Eq + 'static>(
         .rounded(px(6.))
         .bg(rgb(c.raised))
         .shadow_sm();
-    let marker = if motion {
-        marker
-            .with_spring(
-                id,
-                SpringAnimation::new(SpringConfig::new(680., 52., 1.))
-                    .to(left)
-                    .with_epsilon(0.2),
-                |v, x| v.left(x),
-            )
-            .into_any_element()
-    } else {
-        marker.left(left).into_any_element()
-    };
+    let marker = motion::glide(marker, id, left, motion, |v, x| v.left(px(x)));
     row()
         .relative()
         .gap_0()
@@ -463,7 +451,7 @@ impl Editor {
             cx,
             |p, a, _, cx| p.set_accent(a, cx),
         );
-        let motion = toggle("motion", s.motion, cx, |p, cx| {
+        let motion = toggle("motion", s.motion, s.motion, cx, |p, cx| {
             p.preference(cx, |s| s.motion = !s.motion)
         });
         let pref_row = |g, title: &'static str| {

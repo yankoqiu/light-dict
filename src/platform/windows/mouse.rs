@@ -63,16 +63,26 @@ pub(super) fn paint(hwnd: HWND) {
 }
 
 /// GPUI resizes the Windows client area without moving the top-left corner.
-/// Keep an expanded panel inside the current monitor's usable area.
-pub fn fit_expansion(
-    window: &gpui::Window,
-    wanted: gpui::Size<gpui::Pixels>,
-) -> gpui::Size<gpui::Pixels> {
+/// Apply a tween frame before drawing. GPUI's normal asynchronous resize can
+/// otherwise leave the footer one frame behind the client area's bottom edge.
+pub fn resize_panel(
+    window: &mut gpui::Window,
+    target: gpui::Size<gpui::Pixels>,
+    cx: &mut gpui::App,
+) {
+    match fit_panel(window, target) {
+        Some(true) => window.bounds_changed(cx),
+        Some(false) => {}
+        None => window.resize(target),
+    }
+}
+
+fn fit_panel(window: &gpui::Window, wanted: gpui::Size<gpui::Pixels>) -> Option<bool> {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return wanted;
+        return None;
     };
     let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return wanted;
+        return None;
     };
     let hwnd = raw.hwnd.get() as HWND;
     let scale = window.scale_factor();
@@ -87,32 +97,33 @@ pub fn fit_expansion(
             || GetWindowRect(hwnd, &mut rect) == 0
             || GetClientRect(hwnd, &mut client) == 0
         {
-            return wanted;
+            return None;
         }
         let area = info.rcWork;
         let dx = rect.right - rect.left - client.right;
         let dy = rect.bottom - rect.top - client.bottom;
-        let width = (f32::from(wanted.width) * scale).ceil() as i32;
-        let height = (f32::from(wanted.height) * scale).ceil() as i32;
+        let width = (f32::from(wanted.width) * scale).round() as i32;
+        let height = (f32::from(wanted.height) * scale).round() as i32;
         let width = width.min(area.right - area.left - dx).max(1);
         let height = height.min(area.bottom - area.top - dy).max(1);
         let x = rect.left.min(area.right - width - dx).max(area.left);
         let y = rect.top.min(area.bottom - height - dy).max(area.top);
-        if x != rect.left || y != rect.top {
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                x,
-                y,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
-            );
+        if width == client.right && height == client.bottom && x == rect.left && y == rect.top {
+            return Some(false);
         }
-        gpui::size(
-            wanted.width.min(gpui::px(width as f32 / scale)),
-            wanted.height.min(gpui::px(height as f32 / scale)),
-        )
+        if SetWindowPos(
+            hwnd,
+            null_mut(),
+            x,
+            y,
+            width + dx,
+            height + dy,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        ) == 0
+        {
+            return None;
+        }
+        Some(true)
     }
 }
 pub fn card(window: &gpui::Window, p: CardAnchor) {

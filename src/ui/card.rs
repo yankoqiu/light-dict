@@ -220,6 +220,7 @@ impl Panel {
         }
         self.playback = None;
         self.transition += 1;
+        self.entry_step = direction.signum();
         self.selected =
             (self.selected as isize + direction).rem_euclid(self.entries.len() as isize) as usize;
         self.definition_view = DefinitionView::Brief;

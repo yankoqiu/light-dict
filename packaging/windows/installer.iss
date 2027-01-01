@@ -1,5 +1,5 @@
 ; Builds the Windows installer from target\release\light-dict.exe. Needs Inno Setup 6.3+.
-;   iscc /DAppVersion=0.3.2 packaging\windows\installer.iss
+;   iscc /DAppVersion=0.3.3 packaging\windows\installer.iss
 #ifndef AppVersion
   #error AppVersion is not defined
 #endif

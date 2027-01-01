@@ -2,6 +2,7 @@ mod analysis;
 mod audio;
 mod capture;
 mod card;
+mod motion;
 mod reader;
 mod results;
 mod search;
@@ -26,11 +27,6 @@ enum Page {
     Speech,
     Updates,
     Library,
-}
-fn expand(w: &mut Window, target: Size<Pixels>) {
-    #[cfg(windows)]
-    let target = native::fit_expansion(w, target);
-    w.resize(target);
 }
 pub(crate) fn preferences_size() -> Size<Pixels> {
     size(px(734.), px(548.))
@@ -91,9 +87,10 @@ pub struct Panel {
     anchor: Option<light_dict::platform::CardAnchor>,
     scanning: bool,
     restore_lines: Option<String>,
-    measured: std::rc::Rc<std::cell::Cell<(i32, usize)>>,
+    measured: std::cell::Cell<motion::Sizing>,
     reader: reader::Reader,
     selected: usize,
+    entry_step: isize,
     definition_view: DefinitionView,
     pub(crate) direction_open: bool,
     input: Entity<TextareaState>,
@@ -247,6 +244,7 @@ impl Panel {
             measured: Default::default(),
             reader: Default::default(),
             selected: 0,
+            entry_step: 0,
             definition_view: DefinitionView::Brief,
             direction_open: false,
             input,
@@ -328,18 +326,22 @@ impl Panel {
         self.stop_request();
         self.playback = None;
         self.notice.clear();
-        let current = w.viewport_size();
+        let current = self
+            .measured
+            .get()
+            .destination()
+            .unwrap_or_else(|| w.viewport_size());
         self.page = Page::General;
         self.return_size = Some(current);
-        if current.height < preferences_size().height || current.width < preferences_size().width {
-            expand(
-                w,
-                size(
-                    current.width.max(preferences_size().width),
-                    current.height.max(preferences_size().height),
-                ),
-            );
-        }
+        let minimum = preferences_size();
+        self.resize_page(
+            size(
+                current.width.max(minimum.width),
+                current.height.max(minimum.height),
+            ),
+            w,
+            cx,
+        );
         let e = Editor::new(&self.config, w, cx);
         w.focus(&e.focus, cx);
         self.editor = Some(e);
@@ -374,9 +376,7 @@ impl Panel {
             }
         }
         let previous = self.return_size.take().unwrap_or_else(search_size);
-        if previous != w.viewport_size() {
-            w.resize(previous);
-        }
+        self.resize_page(previous, w, cx);
         self.apply_floating(w, cx);
         if self.sense.as_ref().is_some_and(|s| s.editing()) {
             self.context.update(cx, |v, cx| v.focus(w, cx));
@@ -398,6 +398,7 @@ impl Panel {
         self.stop_request();
         self.entries.clear();
         self.selected = 0;
+        self.entry_step = 0;
         self.definition_view = DefinitionView::Brief;
         self.reader.reset();
         self.translation.clear();
@@ -650,6 +651,33 @@ impl Panel {
     }
     fn preferences(&self, e: &Editor, narrow: bool, cx: &Context<Self>) -> Div {
         let c = palette(cx);
+        let navigation = [
+            (None, Glyph::Search, "查词"),
+            (Some(Page::Library), Glyph::Library, "我的词典"),
+            (Some(Page::General), Glyph::Settings, "常规设置"),
+            (Some(Page::Services), Glyph::Translate, "翻译服务"),
+            (Some(Page::Speech), Glyph::Speaker, "语音服务"),
+            (Some(Page::Updates), Glyph::Retry, "软件更新"),
+        ];
+        const ITEM_HEIGHT: f32 = 40.;
+        const GAP: f32 = 4.;
+        let selected = navigation
+            .iter()
+            .position(|(page, _, _)| *page == Some(self.page))
+            .unwrap_or(0);
+        let marker = motion::glide(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .h(px(ITEM_HEIGHT))
+                .rounded(px(9.))
+                .bg(rgb(c.tint)),
+            "settings-highlight",
+            selected as f32 * (ITEM_HEIGHT + GAP),
+            self.config.motion,
+            |v, y| v.top(px(y)),
+        );
         let sidebar = column()
             .w(px(if narrow { 60. } else { 166. }))
             .h_full()
@@ -668,59 +696,54 @@ impl Panel {
                     .when(!narrow, |v| v.child(brand()))
                     .when(narrow, |v| v.child(logo(26.))),
             )
-            .children(
-                [
-                    (None, Glyph::Search, "查词"),
-                    (Some(Page::Library), Glyph::Library, "我的词典"),
-                    (Some(Page::General), Glyph::Settings, "常规设置"),
-                    (Some(Page::Services), Glyph::Translate, "翻译服务"),
-                    (Some(Page::Speech), Glyph::Speaker, "语音服务"),
-                    (Some(Page::Updates), Glyph::Retry, "软件更新"),
-                ]
-                .map(|(dest, g, label)| {
-                    let selected = dest == Some(self.page);
-                    let color = if selected { c.accent } else { c.text };
-                    row()
-                        .id(label)
-                        .cursor_pointer()
-                        .gap_3()
-                        .rounded(px(9.))
-                        .px(px(if narrow { 8. } else { 12. }))
-                        .h(px(40.))
-                        .text_color(rgb(color))
-                        .when(selected, |s| {
-                            s.bg(rgb(c.tint)).font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .when(!selected, |s| s.hover(move |v| v.bg(rgb(c.hover))))
-                        .child(icon(g, 19., color))
-                        .when(!narrow, |s| s.child(label))
-                        .when(
-                            dest == Some(Page::Updates) && updates::has_update(cx),
-                            |s| {
-                                s.relative().child(
-                                    div()
-                                        .absolute()
-                                        .right(px(if narrow { 3. } else { 12. }))
-                                        .top(px(if narrow { 5. } else { 16. }))
-                                        .size(px(7.))
-                                        .rounded_full()
-                                        .bg(rgb(c.accent)),
-                                )
-                            },
-                        )
-                        .when(narrow, |v| {
-                            v.tooltip(move |w, cx| {
-                                gpui_component::tooltip::Tooltip::new(label).build(w, cx)
+            .child(
+                column()
+                    .relative()
+                    .flex_shrink_0()
+                    .gap(px(GAP))
+                    .child(marker)
+                    .children(navigation.map(|(dest, g, label)| {
+                        let selected = dest == Some(self.page);
+                        let color = if selected { c.accent } else { c.text };
+                        row()
+                            .id(label)
+                            .cursor_pointer()
+                            .gap_3()
+                            .rounded(px(9.))
+                            .px(px(if narrow { 8. } else { 12. }))
+                            .h(px(ITEM_HEIGHT))
+                            .text_color(rgb(color))
+                            .when(selected, |s| s.font_weight(FontWeight::SEMIBOLD))
+                            .when(!selected, |s| s.hover(move |v| v.bg(rgb(c.hover))))
+                            .child(icon(g, 19., color))
+                            .when(!narrow, |s| s.child(label))
+                            .when(
+                                dest == Some(Page::Updates) && updates::has_update(cx),
+                                |s| {
+                                    s.relative().child(
+                                        div()
+                                            .absolute()
+                                            .right(px(if narrow { 3. } else { 12. }))
+                                            .top(px(if narrow { 5. } else { 16. }))
+                                            .size(px(7.))
+                                            .rounded_full()
+                                            .bg(rgb(c.accent)),
+                                    )
+                                },
+                            )
+                            .when(narrow, |v| {
+                                v.tooltip(move |w, cx| {
+                                    gpui_component::tooltip::Tooltip::new(label).build(w, cx)
+                                })
                             })
-                        })
-                        .on_click(cx.listener(move |p, _, w, cx| {
-                            if let Some(page) = dest {
-                                p.navigate(page, w, cx)
-                            } else {
-                                p.back_to_search(w, cx)
-                            }
-                        }))
-                }),
+                            .on_click(cx.listener(move |p, _, w, cx| {
+                                if let Some(page) = dest {
+                                    p.navigate(page, w, cx)
+                                } else {
+                                    p.back_to_search(w, cx)
+                                }
+                            }))
+                    })),
             )
             .child(
                 div()
@@ -813,10 +836,11 @@ impl Panel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(appear(
+                    .child(motion::enter(
                         content.pb_5(),
-                        ("pane", self.page as usize),
+                        "pane",
                         self.config.motion,
+                        point(if subview { 7. } else { 0. }, 0.),
                     )),
             )
             .when(self.page == Page::Services && e.form_open, |s| {
@@ -896,17 +920,17 @@ impl Panel {
     fn fitted_body(&self, body: Div, cx: &Context<Self>) -> Stateful<Div> {
         let panel = cx.entity().downgrade();
         let generation = self.transition;
-        let height = self.measured.clone();
         let ready = !self.busy || self.reader.active || !self.entries.is_empty();
         // With track_scroll GPUI writes the child bounds to the scroll handle.
         let tracked = self.reader.scroll.clone();
+        let reveal_end = self.reader.reveal_end.clone();
         div()
             .w_full()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .on_children_prepainted(move |bounds, w, _| {
+            .on_children_prepainted(move |bounds, w, cx| {
                 let Some(content) = bounds
                     .first()
                     .copied()
@@ -918,38 +942,21 @@ impl Panel {
                     return;
                 }
 
-                let ideal = (f32::from(content.size.height) + HEAD + FOOT)
-                    .ceil()
-                    .clamp(SEARCH_MIN_HEIGHT, 540.) as i32;
-                let measured = (ideal, generation);
-                if height.replace(measured) == measured
-                    || (f32::from(w.viewport_size().height) - ideal as f32).abs() < 1.5
-                {
-                    return;
+                let full = (f32::from(content.size.height) + HEAD + FOOT).ceil();
+                let ideal = full.clamp(SEARCH_MIN_HEIGHT, 540.) as i32;
+                // The current viewport may still be small. Scrolling to its bottom
+                // before expansion would push the headword out and then back in.
+                if reveal_end.replace(false) {
+                    let scroll = px((full - ideal as f32).max(0.));
+                    if (tracked.offset().y + scroll).abs() > px(1.) {
+                        tracked.set_offset(point(px(0.), -scroll));
+                        w.request_animation_frame();
+                    }
                 }
-                let panel = panel.clone();
-                w.on_next_frame(move |w, cx| {
-                    let Some(view) = panel.upgrade() else { return };
-                    let p = view.read(cx);
-                    if p.editor.is_some()
-                        || p.transition != generation
-                        || p.measured.get() != measured
-                    {
-                        return;
-                    }
-                    let target = size(w.viewport_size().width, px(ideal as f32));
-                    if let Some(point) = p.anchor
-                        && (!p.services.preview
-                            || matches!(point, light_dict::platform::CardAnchor::Region(_)))
-                    {
-                        native::resize_card(w, point, target, cx);
-                    } else if target.height > w.viewport_size().height {
-                        expand(w, target);
-                    } else {
-                        w.resize(target);
-                    }
-                });
-                w.request_animation_frame();
+                let Some(view) = panel.upgrade() else { return };
+                let target = size(w.viewport_size().width, px(ideal as f32));
+                view.read(cx)
+                    .start_resize(Some((ideal, generation)), target, panel.clone(), w, cx);
             })
             .id(("content-scroll", self.transition))
             .overflow_y_scroll()
@@ -960,15 +967,23 @@ impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = palette(cx);
         self.sync_input_highlight(cx);
+        // Lay out the incoming page at its final size throughout the resize.
+        // This avoids switching sidebar modes and rewrapping text every frame.
+        let page_size = self.measured.get().page_size();
+        let width = page_size.unwrap_or_else(|| w.viewport_size()).width;
         let content = if self.scanning {
             self.scan_progress(cx)
         } else if let Some(e) = &self.editor {
-            self.preferences(e, w.viewport_size().width < px(630.), cx)
+            self.preferences(e, width < px(630.), cx)
+                .when_some(page_size, |v, target| {
+                    v.w(target.width).h(target.height).flex_shrink_0()
+                })
         } else {
-            self.query_view(w.viewport_size().width < px(460.), cx)
+            self.query_view(width < px(460.), cx)
         };
         div()
             .size_full()
+            .when(page_size.is_some(), |v| v.overflow_hidden())
             .bg(rgb(c.paper))
             .text_color(rgb(c.ink))
             .text_size(px(14.))

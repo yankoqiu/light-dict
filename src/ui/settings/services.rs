@@ -437,7 +437,7 @@ impl Editor {
                 .py_2()
                 .justify_between()
                 .child("用于整句翻译")
-                .child(toggle("translate", self.translate, cx, |p, _| {
+                .child(toggle("translate", self.translate, s.motion, cx, |p, _| {
                     let e = p.editing();
                     e.translate = !e.translate;
                 })),
@@ -449,7 +449,7 @@ impl Editor {
                     .py_2()
                     .justify_between()
                     .child("用于 AI 讲解")
-                    .child(toggle("learning", self.learn, cx, |p, _| {
+                    .child(toggle("learning", self.learn, s.motion, cx, |p, _| {
                         let e = p.editing();
                         e.learn = !e.learn;
                     })),
@@ -483,6 +483,7 @@ impl Editor {
                     v.child(row().justify_between().child("流式显示译文").child(toggle(
                         "streaming",
                         self.profile.stream,
+                        s.motion,
                         cx,
                         |p, _| {
                             p.reset_test();

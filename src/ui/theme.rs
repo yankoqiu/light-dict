@@ -35,7 +35,7 @@ pub(super) fn palette(cx: &App) -> Palette {
     *cx.global::<Palette>()
 }
 
-fn mix(from: u32, to: u32, percent: u32) -> u32 {
+pub(super) fn mix(from: u32, to: u32, percent: u32) -> u32 {
     let channel = |shift: u32| {
         let a = (from >> shift) & 255;
         let b = (to >> shift) & 255;

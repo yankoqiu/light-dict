@@ -1,5 +1,4 @@
 use super::*;
-use std::time::Duration;
 
 pub(super) fn row() -> Div {
     div().flex().items_center().gap_2()
@@ -200,15 +199,7 @@ pub(super) fn keycaps(cx: &App, chord: &str) -> Div {
         }))
 }
 pub(super) fn appear(view: Div, id: impl Into<ElementId>, on: bool) -> AnyElement {
-    if !on {
-        return view.into_any_element();
-    }
-    view.with_animation(
-        id,
-        Animation::new(Duration::from_millis(175)).with_easing(ease_out_quint()),
-        |v, t| v.relative().top(px((1. - t) * 5.)).opacity(0.35 + 0.65 * t),
-    )
-    .into_any_element()
+    motion::enter(view, id, on, point(0., 3.))
 }
 pub(super) fn logo(height: f32) -> impl IntoElement {
     static WING: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
@@ -244,6 +235,7 @@ pub(super) fn well(cx: &App) -> Div {
 pub(super) fn toggle(
     id: impl Into<ElementId>,
     on: bool,
+    enabled: bool,
     cx: &Context<Panel>,
     action: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
 ) -> Stateful<Div> {
@@ -254,17 +246,28 @@ pub(super) fn toggle(
         .h(px(23.))
         .flex_shrink_0()
         .rounded_full()
-        .p(px(2.))
         .cursor_pointer()
-        .bg(rgb(if on { c.button } else { c.track }))
-        .when(on, |s| s.justify_end())
-        .child(
-            div()
-                .size(px(19.))
-                .rounded_full()
-                .shadow_sm()
-                .bg(rgb(0xffffff)),
-        )
+        .child(motion::glide(
+            div().size_full().relative().rounded_full(),
+            "switch-track",
+            if on { 15. } else { 0. },
+            enabled,
+            move |track, x| {
+                let shade = (x / 15.).clamp(0., 1.) * 100.;
+                track
+                    .bg(rgb(theme::mix(c.track, c.button, shade.round() as u32)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.))
+                            .left(px(2. + x))
+                            .size(px(19.))
+                            .rounded_full()
+                            .shadow_sm()
+                            .bg(rgb(0xffffff)),
+                    )
+            },
+        ))
         .on_click(cx.listener(move |p, _, _, cx| {
             action(p, cx);
             cx.notify()

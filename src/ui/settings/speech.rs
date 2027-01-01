@@ -394,7 +394,19 @@ impl Panel {
         let ready = ed.provider != Provider::Kokoro || ed.installed;
         column()
             .child(top)
-            .child(body.p_3().rounded_lg().border_1().border_color(rgb(c.line)))
+            .child(
+                div()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(c.line))
+                    .child(motion::swap(
+                        body,
+                        "voice-options",
+                        ed.provider as usize,
+                        self.config.motion,
+                    )),
+            )
             .when(ready, |v| {
                 v.child(
                     row()

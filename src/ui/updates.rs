@@ -253,18 +253,8 @@ impl Panel {
                 let progress = progress.clone();
                 actions = actions
                     .child(
-                        div()
-                            .flex_1()
-                            .h(px(5.))
-                            .rounded_full()
-                            .bg(rgb(c.soft))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(rgb(c.accent))
-                                    .w(relative(pct)),
-                            ),
+                        motion::progress("installer-progress", pct, self.config.motion, cx)
+                            .flex_1(),
                     )
                     .child(button(
                         "cancel-update",
@@ -387,6 +377,7 @@ impl Panel {
                 .child(toggle(
                     "auto-check-updates",
                     self.config.auto_check_updates,
+                    self.config.motion,
                     cx,
                     |p, cx| {
                         p.preference(cx, |s| s.auto_check_updates = !s.auto_check_updates);
