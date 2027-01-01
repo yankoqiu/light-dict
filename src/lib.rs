@@ -18,6 +18,7 @@ pub mod settings;
 pub mod speech;
 pub mod stream;
 pub mod translator;
+pub mod update;
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub fn data_dir() -> Result<std::path::PathBuf> {
     let base = directories::BaseDirs::new().ok_or("无法定位用户目录")?;

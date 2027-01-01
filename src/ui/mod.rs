@@ -5,10 +5,12 @@ mod card;
 mod reader;
 mod results;
 mod search;
+mod sense;
 mod settings;
 mod shelf;
 mod style;
 mod theme;
+pub(crate) mod updates;
 use theme::palette;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DefinitionView {
@@ -22,6 +24,7 @@ enum Page {
     General,
     Services,
     Speech,
+    Updates,
     Library,
 }
 fn expand(w: &mut Window, target: Size<Pixels>) {
@@ -94,7 +97,7 @@ pub struct Panel {
     definition_view: DefinitionView,
     pub(crate) direction_open: bool,
     input: Entity<TextareaState>,
-    context: Entity<InputState>,
+    context: Entity<TextareaState>,
     original: String,
     pub(crate) entries: Vec<Entry>,
     direction: Option<Direction>,
@@ -105,7 +108,7 @@ pub struct Panel {
     voice_editor: Option<settings::VoiceEditor>,
     translation: String,
     analysis: Option<Analysis>,
-    focus: Option<String>,
+    sense: Option<sense::Composer>,
     busy: bool,
     streaming: bool,
     page: Page,
@@ -128,8 +131,23 @@ impl Panel {
                 .placeholder("输入单词、短语或句子")
                 .default_value(launch.text.clone())
         });
-        let context =
-            cx.new(|cx| InputState::new(w, cx).placeholder("请填写并核对含目标词的一句话"));
+        let context = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .auto_grow(1, 4)
+                .submit_on_enter(true)
+                .placeholder("粘贴一句原文，或留空只讲单词")
+        });
+        cx.subscribe_in(&context, w, |p, field, event: &InputEvent, w, cx| {
+            match event {
+                InputEvent::PressEnter { shift: false, .. } if !field.read(cx).is_composing() => {
+                    p.send_sense(false, w, cx);
+                }
+                InputEvent::Change => p.context_changed(cx),
+                _ => return,
+            }
+            cx.notify();
+        })
+        .detach();
 
         let settings = if services.preview {
             Ok(Settings {
@@ -243,11 +261,13 @@ impl Panel {
             voice_editor: None,
             translation: String::new(),
             analysis: None,
-            focus: None,
+            sense: None,
             busy: false,
             streaming: false,
             page: if launch.library {
                 Page::Library
+            } else if launch.updates {
+                Page::Updates
             } else {
                 Page::General
             },
@@ -256,6 +276,9 @@ impl Panel {
         };
         if launch.library {
             this.watch_download(cx);
+        }
+        if launch.updates && !this.services.preview {
+            updates::check(&this.services, cx);
         }
         if !launch.text.is_empty() {
             let notice = std::mem::take(&mut this.notice);
@@ -335,6 +358,7 @@ impl Panel {
         if !self.original.is_empty()
             && self.translation.is_empty()
             && self.analysis.is_none()
+            && self.sense.is_none()
             && let Ok(route) = self.services.lookup(&self.original, self.source)
         {
             match route {
@@ -354,7 +378,11 @@ impl Panel {
             w.resize(previous);
         }
         self.apply_floating(w, cx);
-        self.input.update(cx, |v, cx| v.focus(w, cx));
+        if self.sense.as_ref().is_some_and(|s| s.editing()) {
+            self.context.update(cx, |v, cx| v.focus(w, cx));
+        } else {
+            self.input.update(cx, |v, cx| v.focus(w, cx));
+        }
         cx.notify();
     }
     fn stop_request(&mut self) {
@@ -374,7 +402,7 @@ impl Panel {
         self.reader.reset();
         self.translation.clear();
         self.analysis = None;
-        self.focus = None;
+        self.sense = None;
         self.notice.clear();
     }
     fn search_text(&mut self, text: String) {
@@ -461,6 +489,10 @@ impl Panel {
                 self.streaming = false;
                 self.busy = false;
                 self.jobs.cancel();
+                if action == Action::WordSense {
+                    self.finish_sense(r);
+                    return;
+                }
                 match r {
                     Ok(Reply::Translation(text)) => self.translation = text,
                     Ok(Reply::Analysis(analysis)) => self.analysis = Some(analysis),
@@ -476,6 +508,7 @@ impl Panel {
         }
     }
     fn request(&mut self, action: Action) {
+        self.sense = None;
         if action == Action::Translate {
             self.open_reader();
         }
@@ -507,7 +540,9 @@ impl Panel {
         self.busy = false;
         let action = r.action;
         self.streaming = action == Action::Translate && p.stream;
-        self.analysis = None;
+        if action != Action::WordSense {
+            self.analysis = None;
+        }
         if action == Action::Translate {
             self.playback = None;
             self.translation.clear();
@@ -583,7 +618,10 @@ impl Panel {
         cx.notify();
     }
     fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.page == Page::Library {
+        if self.editor.is_none() && self.sense.is_some() {
+            self.close_sense(w, cx);
+            cx.notify();
+        } else if self.page == Page::Library {
             self.send(Command::Close);
         } else {
             self.go_up(w, cx)
@@ -637,6 +675,7 @@ impl Panel {
                     (Some(Page::General), Glyph::Settings, "常规设置"),
                     (Some(Page::Services), Glyph::Translate, "翻译服务"),
                     (Some(Page::Speech), Glyph::Speaker, "语音服务"),
+                    (Some(Page::Updates), Glyph::Retry, "软件更新"),
                 ]
                 .map(|(dest, g, label)| {
                     let selected = dest == Some(self.page);
@@ -655,6 +694,20 @@ impl Panel {
                         .when(!selected, |s| s.hover(move |v| v.bg(rgb(c.hover))))
                         .child(icon(g, 19., color))
                         .when(!narrow, |s| s.child(label))
+                        .when(
+                            dest == Some(Page::Updates) && updates::has_update(cx),
+                            |s| {
+                                s.relative().child(
+                                    div()
+                                        .absolute()
+                                        .right(px(if narrow { 3. } else { 12. }))
+                                        .top(px(if narrow { 5. } else { 16. }))
+                                        .size(px(7.))
+                                        .rounded_full()
+                                        .bg(rgb(c.accent)),
+                                )
+                            },
+                        )
                         .when(narrow, |v| {
                             v.tooltip(move |w, cx| {
                                 gpui_component::tooltip::Tooltip::new(label).build(w, cx)
@@ -676,6 +729,12 @@ impl Panel {
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             );
         let (title, subview, content, id) = match self.page {
+            Page::Updates => (
+                div().child("软件更新"),
+                false,
+                self.update_settings(cx),
+                "updates-page",
+            ),
             Page::Speech => (
                 div().child("语音服务"),
                 false,

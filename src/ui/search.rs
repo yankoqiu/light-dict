@@ -184,13 +184,30 @@ impl Panel {
                     .gap_1()
                     .flex_shrink_0()
                     .child(self.direction_button(cx))
-                    .child(action(
-                        "prefs",
-                        Glyph::Settings,
-                        "设置",
-                        cx,
-                        Panel::show_settings,
-                    )),
+                    .child(
+                        action(
+                            "prefs",
+                            Glyph::Settings,
+                            if updates::has_update(cx) {
+                                "设置 · 有新版本"
+                            } else {
+                                "设置"
+                            },
+                            cx,
+                            Panel::show_settings,
+                        )
+                        .when(updates::has_update(cx), |s| {
+                            s.relative().child(
+                                div()
+                                    .absolute()
+                                    .top(px(1.))
+                                    .right(px(1.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb(c.accent)),
+                            )
+                        }),
+                    ),
             )
     }
     pub(super) fn escape_key(&self, label: &'static str, cx: &Context<Self>) -> Stateful<Div> {

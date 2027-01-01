@@ -2,6 +2,7 @@ use super::audio::Track;
 use super::*;
 use light_dict::dictionary::split_label;
 mod article;
+pub(super) use article::brief_example;
 
 fn short(text: &str, limit: usize) -> String {
     let mut width = 0;
@@ -213,23 +214,6 @@ impl Panel {
             DefinitionView::Brief
         };
     }
-    fn context_for_word(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = self.entries.get(self.selected) else {
-            return;
-        };
-        let word = e.word.clone();
-        if self.focus.as_ref() == Some(&word) {
-            self.focus = None;
-            self.input.update(cx, |s, cx| s.focus(w, cx));
-        } else {
-            self.focus = Some(word);
-            self.analysis = None;
-            self.context.update(cx, |s, cx| {
-                s.set_value("", w, cx);
-                s.focus(w, cx);
-            });
-        }
-    }
     pub(crate) fn switch_entry(&mut self, direction: isize) {
         if self.entries.is_empty() {
             return;
@@ -239,7 +223,7 @@ impl Panel {
         self.selected =
             (self.selected as isize + direction).rem_euclid(self.entries.len() as isize) as usize;
         self.definition_view = DefinitionView::Brief;
-        self.focus = None;
+        self.sense = None;
         self.analysis = None;
         self.notice.clear();
         self.stop_request();
@@ -263,7 +247,7 @@ impl Panel {
             .child(action(
                 "sense",
                 Glyph::Spark,
-                "上下文释义",
+                "AI 解析单词或例句",
                 cx,
                 Panel::context_for_word,
             ))

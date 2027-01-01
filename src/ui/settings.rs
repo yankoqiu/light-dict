@@ -636,7 +636,11 @@ impl Panel {
             self.preference(cx, |s| s.accent_display = a)
         }
     }
-    fn preference(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+    pub(super) fn preference(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Settings),
+    ) {
         let result = self.change_settings(change, |s| s.save(&light_dict::data_dir()?));
         self.flash(result.err().unwrap_or_default(), cx)
     }

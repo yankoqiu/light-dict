@@ -192,7 +192,7 @@ Windows 设置保存在 %LOCALAPPDATA% 下应用专属目录，Mac 使用系统�
 | 动作 | 触发条件与输入 | 输出约定 |
 | --- | --- | --- |
 | Translate | 已选 Chat 为整句引擎。只发本次原文，按中英方向设置指令 | 只显示译文，可逐段输出 |
-| WordSense | 点「上下文释义」，用户核对并确认目标词和一句上下文 | JSON 对象含 meaning、partOfSpeech、reason。各为简短中文字符串 |
+| WordSense | 手动确认单词和一句上下文，或点「只讲单词」仅提交目标词 | JSON 对象含 meaning、partOfSpeech、reason。单词模式用 reason 讲搭配和例句 |
 | Explain | 点「学习解析」，只发送当前原文 | JSON 对象含 phrase、grammar、exampleEn、exampleZh，无适合短语时 phrase 允许为空 |
 
 解析请求优先非流式，完成后验证结构和字段类型。不支持严格 JSON 的模型按提示返回文本后本地验证。失败保留原有词卡，允许手动重试。模型输出仅作纯文本显示，禁用工具调用、链接自动打开和命令执行。标注 AI 内容可能出错。

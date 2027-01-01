@@ -26,6 +26,7 @@ pub enum Command {
     Search,
     Settings,
     Library,
+    Updates,
     Clipboard,
     Selection,
     Region,
@@ -42,6 +43,7 @@ pub struct Launch {
     pub notice: String,
     pub settings: bool,
     pub library: bool,
+    pub updates: bool,
     pub anchor: Option<CardAnchor>,
     pub scanning: bool,
 }
@@ -53,6 +55,7 @@ impl Default for Launch {
             notice: String::new(),
             settings: false,
             library: false,
+            updates: false,
             anchor: None,
             scanning: false,
         }
@@ -167,6 +170,7 @@ fn tray(tx: Sender<Command>) -> Option<TrayIcon> {
         ("region", "框选"),
         ("library", "词典"),
         ("settings", "设置"),
+        ("updates", "检查更新"),
         ("exit", "退出"),
     ] {
         menu.append(&MenuItem::with_id(id, title, true, None))
@@ -177,6 +181,7 @@ fn tray(tx: Sender<Command>) -> Option<TrayIcon> {
             "search" => Command::Search,
             "region" => Command::Region,
             "settings" => Command::Settings,
+            "updates" => Command::Updates,
             "library" => Command::Library,
             "exit" => Command::Quit,
             _ => return,
@@ -409,6 +414,7 @@ pub fn run() {
             let _ = tx.try_send(Command::Search);
         }
         let services = Arc::new(Services::default());
+        crate::ui::updates::init(services.clone(), cx);
         cx.spawn(async move |cx| {
             let _tray = tray;
             let mut window: Option<WindowHandle<Root>> = None;
@@ -485,6 +491,10 @@ pub fn run() {
                     }
                     Command::Close | Command::Gesture(Gesture::Dismiss) => continue,
                     Command::Settings => launch.settings = true,
+                    Command::Updates => {
+                        launch.settings = true;
+                        launch.updates = true;
+                    }
                     Command::Library => {
                         launch.settings = true;
                         launch.library = true
@@ -1035,6 +1045,7 @@ pub fn smoke_test() {
             preview: true,
             ..Services::default()
         });
+        crate::ui::updates::init(services.clone(), cx);
         let isolated = tempfile::tempdir().expect("temporary library");
         let article_preview =
             std::env::var_os("LIGHTDICT_PREVIEW_ARTICLES").map(std::path::PathBuf::from);
@@ -1052,6 +1063,9 @@ pub fn smoke_test() {
             let learning_only = cfg!(feature = "visual-tests")
                 && std::env::var_os("LIGHTDICT_PREVIEW_LEARNING").is_some();
             let voices_only = std::env::var_os("LIGHTDICT_PREVIEW_VOICES").is_some();
+            let updates_only = std::env::var_os("LIGHTDICT_PREVIEW_UPDATES").is_some();
+            let sense_only = cfg!(feature = "visual-tests")
+                && std::env::var_os("LIGHTDICT_PREVIEW_SENSE").is_some();
             let personal_preview = std::env::var_os("LIGHTDICT_PREVIEW_PERSONAL");
             if let Some(dir) = &personal_preview {
                 let _ = services
@@ -1061,6 +1075,8 @@ pub fn smoke_test() {
             #[cfg(feature = "visual-tests")]
             if !learning_only
                 && !voices_only
+                && !updates_only
+                && !sense_only
                 && personal_preview.is_none()
                 && article_preview.is_none()
             {
@@ -1082,7 +1098,11 @@ pub fn smoke_test() {
                 );
                 preview
             });
-            let pages: &[i32] = if article_preview.is_some() {
+            let pages: &[i32] = if sense_only {
+                &[63, 64, 65, 66]
+            } else if updates_only {
+                &[62]
+            } else if article_preview.is_some() {
                 &[57, 58, 59, 60, 61]
             } else if personal_preview.is_some() {
                 &[2, 7]
@@ -1109,7 +1129,7 @@ pub fn smoke_test() {
                     services
                 };
                 let dimensions = match page {
-                    2 | 3 | 7..=10 | 53..=56 => crate::ui::preferences_size(),
+                    2 | 3 | 7..=10 | 53..=56 | 62 => crate::ui::preferences_size(),
                     _ => crate::ui::search_size(),
                 };
                 let bounds = cx.update(|cx| Bounds::centered(None, dimensions, cx));
@@ -1126,7 +1146,8 @@ pub fn smoke_test() {
                         let launch = Launch {
                             source: if pick { Source::Pick } else { Source::Input },
                             anchor: pick.then_some(CardAnchor::Word(Point::default())),
-                            settings: matches!(page, 2 | 3 | 7..=10 | 53..=56),
+                            settings: matches!(page, 2 | 3 | 7..=10 | 53..=56 | 62),
+                            updates: page == 62,
                             library: matches!(page, 7 | 8),
                             text: match page {
                                 57..=61 => "name",
@@ -1145,6 +1166,10 @@ pub fn smoke_test() {
                             ..Launch::default()
                         };
                         let view = cx.new(|cx| Panel::new(launch, tx, services, w, cx));
+                        #[cfg(feature = "visual-tests")]
+                        if sense_only {
+                            view.update(cx, |p, cx| p.preview_sense(page, w, cx));
+                        }
                         if voices_only {
                             view.update(cx, |p, cx| p.preview_speech(page, w, cx));
                         }
@@ -1193,6 +1218,10 @@ pub fn smoke_test() {
                         .expect("render LightDict frame")
                         .save(format!("target/preview-{page}.png"))
                         .expect("save preview");
+                    #[cfg(feature = "visual-tests")]
+                    if matches!(page, 63 | 64 | 66) {
+                        w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+                    }
                     if (19..=51).contains(&page) {
                         let view = panel
                             .borrow()
@@ -1335,6 +1364,17 @@ pub fn smoke_test() {
                     }
                 })
                 .expect("window stayed open");
+                #[cfg(feature = "visual-tests")]
+                if matches!(page, 63 | 64 | 66) {
+                    let view = panel.borrow().as_ref().unwrap().upgrade().unwrap();
+                    cx.update_window(h.into(), |_, w, cx| {
+                        view.read(cx).check_sense_preview(false, cx);
+                        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+                        view.read(cx).check_sense_preview(true, cx);
+                        assert!(_rx.try_recv().is_err());
+                    })
+                    .unwrap();
+                }
                 #[cfg(feature = "visual-tests")]
                 if page == 0 {
                     click_preview(h, point(px(50.), px(116.)), cx).await;

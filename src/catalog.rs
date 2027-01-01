@@ -811,11 +811,24 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 fn release_redirect(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
+    github_asset_redirect(
+        previous,
+        next,
+        "/yankoqiu/light-dict-data/releases/download/",
+    )
+}
+pub(crate) fn github_asset_redirect(
+    previous: &[reqwest::Url],
+    next: &reqwest::Url,
+    prefix: &str,
+) -> bool {
     matches!(previous, [from] if from.scheme() == "https"
         && from.host_str() == Some("github.com")
-        && from.path().starts_with("/yankoqiu/light-dict-data/releases/download/"))
+        && from.path().starts_with(prefix))
         && next.scheme() == "https"
         && next.port().is_none()
+        && next.username().is_empty()
+        && next.password().is_none()
         && matches!(
             next.host_str(),
             Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")

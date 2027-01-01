@@ -3765,6 +3765,7 @@ dependencies = [
  "reqwest",
  "resvg",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

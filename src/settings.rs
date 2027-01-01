@@ -187,6 +187,7 @@ pub struct Settings {
     /// User-selected sRGB color, stored as 0xRRGGBB.
     pub theme_color: u32,
     pub motion: bool,
+    pub auto_check_updates: bool,
     pub profiles: Vec<Profile>,
     // Keep the original three slots readable by earlier versions.
     pub shortcuts: [String; 3],
@@ -209,6 +210,7 @@ impl Default for Settings {
             appearance: Appearance::System,
             theme_color: OCEAN_BLUE,
             motion: true,
+            auto_check_updates: false,
             profiles: vec![],
             shortcuts: ["Q", "A", "C"].map(|k| format!("{prefix}+{k}")),
             selection_shortcut: if cfg!(target_os = "macos") {

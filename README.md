@@ -69,6 +69,8 @@
 
 **已有自己的词典？** 在「自备词典」里点「导入」，选择 MDX 或 UTF-8 CSV。每部词典都能单独启用或移除，同名 MDD 可以提供插图。使用第三方词典前，请确认自己有权使用。[试用示例词典](https://github.com/yankoqiu/light-dict-data/tree/main/samples) · [查看词库来源](data/SOURCES.md)
 
+**怎么更新？** 打开「设置 → 软件更新」，或在托盘、菜单栏中点「检查更新」。也可以开启每天一次的检查，发现新版时设置图标会显示小圆点。[更新步骤](docs/usage.md#如何更新轻词)
+
 ## 听单词和整句发音
 
 默认用电脑的系统语音。想换声音，在[语音服务](docs/images/voice.webp)里试听美式、英式和普通话，再点「保存并使用」。也可以下载 [Kokoro 离线语音包](https://github.com/yankoqiu/light-dict-data/releases/tag/voices-v1.0)（含运行组件约 136 MB），或接入自己的语音 API。翻译窗口里的「原文」和「译文」可以分别朗读。

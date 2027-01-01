@@ -104,6 +104,7 @@ impl Panel {
         if self.editor.is_some() || self.reader.lookup.take().is_none() {
             return false;
         }
+        self.discard_sense();
         self.playback = None;
         self.reader.clear_hover();
         self.reader.scroll.set_offset(self.reader.before_lookup);
@@ -112,6 +113,7 @@ impl Panel {
         true
     }
     fn find_in_sentence(&mut self, mark: Mark, cx: &App) {
+        self.discard_sense();
         self.playback = None;
         let text = match mark.side {
             Side::Original => self
@@ -406,6 +408,50 @@ impl Panel {
             )
     }
 
+    #[cfg(feature = "visual-tests")]
+    pub(super) fn preview_inline_sense(
+        &mut self,
+        entry: Entry,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = "I know your name. Can you name that song?";
+        let i = line.rfind("name").unwrap();
+        self.open_reader();
+        self.original = line.into();
+        self.translation = "我知道你的名字。你能说出那首歌的歌名吗？".into();
+        self.input.update(cx, |s, cx| s.set_value(line, w, cx));
+        self.reader.lookup = Some(Lookup {
+            word: "name".into(),
+            mark: Mark {
+                side: Side::Original,
+                range: i..i + 4,
+            },
+            items: vec![entry],
+            index: 0,
+            status: "",
+        });
+        self.context_in_reader(w, cx);
+        assert_eq!(
+            self.context.read(cx).value().as_ref(),
+            "Can you name that song?"
+        );
+    }
+
+    fn context_in_reader(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(lookup) = &self.reader.lookup else {
+            return;
+        };
+        let text = match lookup.mark.side {
+            Side::Original => &self.original,
+            Side::Translation => &self.translation,
+        };
+        let sentence = sense::sentence_at(text, lookup.mark.range.clone());
+        let composer = sense::Composer::new(&lookup.word, sentence, lookup.items.get(lookup.index));
+        self.reader.selection = None;
+        self.toggle_sense(composer, w, cx);
+    }
+
     fn inline_word(&self, lookup: &Lookup, cx: &Context<Self>) -> Div {
         let c = palette(cx);
         let entry = lookup.items.get(lookup.index);
@@ -444,6 +490,7 @@ impl Panel {
                             |p, _, _| {
                                 p.definition_view = DefinitionView::Brief;
                                 p.playback = None;
+                                p.discard_sense();
                                 p.reader.cycle(-1)
                             },
                         ))
@@ -459,8 +506,18 @@ impl Panel {
                             |p, _, _| {
                                 p.definition_view = DefinitionView::Brief;
                                 p.playback = None;
+                                p.discard_sense();
                                 p.reader.cycle(1)
                             },
+                        ))
+                    })
+                    .when(!self.busy || self.sense.is_some(), |v| {
+                        v.child(action(
+                            "sense-inline",
+                            Glyph::Spark,
+                            "解析单词在这句中的含义",
+                            cx,
+                            Panel::context_in_reader,
                         ))
                     })
                     .child(action(
@@ -531,7 +588,16 @@ impl Panel {
             self.original.is_empty() && self.input.read(cx).value().is_empty(),
             |r| r.child(self.scan_button(compact, cx)),
         );
-        let close = self.escape_key(if detail { "返回原句" } else { "退出" }, cx);
+        let close = self.escape_key(
+            if self.sense.is_some() {
+                "收起"
+            } else if detail {
+                "返回原句"
+            } else {
+                "退出"
+            },
+            cx,
+        );
         if !self.reader.active
             && let Some(e) = self.current_entry()
         {
@@ -582,19 +648,22 @@ impl Panel {
                     |p, _, _| p.request(Action::Explain),
                 ))
             })
-            .when(self.reader.active && self.busy, |v| {
-                v.child(
-                    small(cx, "停止")
-                        .id("stop")
-                        .text_color(rgb(c.accent))
-                        .cursor_pointer()
-                        .px_2()
-                        .on_click(cx.listener(|p, _, _, cx| {
-                            p.stop_request();
-                            cx.notify()
-                        })),
-                )
-            })
+            .when(
+                self.reader.active && self.busy && self.sense.is_none(),
+                |v| {
+                    v.child(
+                        small(cx, "停止")
+                            .id("stop")
+                            .text_color(rgb(c.accent))
+                            .cursor_pointer()
+                            .px_2()
+                            .on_click(cx.listener(|p, _, _, cx| {
+                                p.stop_request();
+                                cx.notify()
+                            })),
+                    )
+                },
+            )
             .child(
                 div()
                     .flex_1()
@@ -631,7 +700,7 @@ impl Panel {
                 self.config.motion,
             ));
         }
-        if self.busy {
+        if self.busy && self.sense.is_none() {
             text = text.child(
                 small(
                     cx,
@@ -720,6 +789,9 @@ impl Panel {
                 ("inline", self.reader.sequence as usize),
                 self.config.motion,
             ));
+        }
+        if let Some(sense) = &self.sense {
+            text = text.child(self.sense_card(sense, cx));
         }
         let scroller = self
             .fitted_body(text, cx)

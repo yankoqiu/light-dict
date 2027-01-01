@@ -50,21 +50,24 @@ fn meaning(s: &Sense) -> &str {
     if s.zh.is_empty() { &s.en } else { &s.zh }
 }
 
-fn brief(entry: &Entry, cx: &App) -> Div {
-    let c = palette(cx);
-    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+pub(in crate::ui) fn brief_example(entry: &Entry) -> Option<&Sense> {
     let has_main = entry.readings.iter().any(|s| s.phrase.is_empty());
-    let mut first = None;
-    for s in &entry.readings {
-        if has_main && !s.phrase.is_empty() {
-            continue;
-        }
-        if !s.zh.is_empty()
+    entry.readings.iter().find(|s| {
+        (!has_main || s.phrase.is_empty())
+            && !s.zh.is_empty()
             && s.example.as_ref().is_some_and(|(en, zh)| {
                 !zh.is_empty() && en.chars().count() <= 105 && zh.chars().count() <= 68
             })
-        {
-            first.get_or_insert(s);
+    })
+}
+
+fn brief(entry: &Entry, show_example: bool, cx: &App) -> Div {
+    let c = palette(cx);
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    let has_main = entry.readings.iter().any(|s| s.phrase.is_empty());
+    for s in &entry.readings {
+        if has_main && !s.phrase.is_empty() {
+            continue;
         }
         let pos = if s.phrase.is_empty() {
             s.pos.as_str()
@@ -115,9 +118,13 @@ fn brief(entry: &Entry, cx: &App) -> Div {
                 ),
         );
     }
-    body.when_some(first.and_then(|s| example(s, 0, cx)), |v, e| {
-        v.child(e.mt_1())
-    })
+    if !show_example {
+        return body;
+    }
+    body.when_some(
+        brief_example(entry).and_then(|s| example(s, 0, cx)),
+        |v, e| v.child(e.mt_1()),
+    )
 }
 
 // The pronunciation controls already show the headword's IPA. Keep the
@@ -273,7 +280,7 @@ impl Panel {
             }),
         );
         let content = match view {
-            Brief => brief(entry, cx),
+            Brief => brief(entry, self.sense.is_none(), cx),
             Details => detail(entry, cx),
             Full => column()
                 .gap_2()

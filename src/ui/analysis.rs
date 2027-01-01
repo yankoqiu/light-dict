@@ -42,18 +42,41 @@ impl Panel {
     pub(super) fn analysis_card(&self, analysis: &Analysis, cx: &Context<Self>) -> Div {
         let c = palette(cx);
         let sense = matches!(analysis, Analysis::Sense { .. });
+        let word_only = sense && self.sense.as_ref().is_some_and(|s| s.word_only);
         let header = row()
             .gap_1p5()
             .child(icon(Glyph::Spark, 15., c.accent))
             .child(
-                heading(if sense {
+                heading(if word_only {
+                    "单词讲解"
+                } else if sense {
                     "语境释义"
                 } else {
                     "学习解析"
                 })
                 .text_color(rgb(c.ink)),
             )
-            .child(small(cx, "AI 生成"));
+            .child(small(cx, "AI 生成"))
+            .when(sense, |s| {
+                s.child(div().flex_1()).child(
+                    small(
+                        cx,
+                        if word_only {
+                            "结合句子"
+                        } else {
+                            "修改句子"
+                        },
+                    )
+                    .id("edit-sense")
+                    .cursor_pointer()
+                    .text_color(rgb(c.accent))
+                    .hover(|s| s.underline())
+                    .on_click(cx.listener(|p, _, w, cx| {
+                        p.edit_sense(w, cx);
+                        cx.notify();
+                    })),
+                )
+            });
         let card = column()
             .w_full()
             .gap_2p5()
@@ -64,6 +87,9 @@ impl Panel {
             .pt_2p5()
             .pb_3()
             .child(header)
+            .when(sense && !word_only, |s| {
+                s.child(small(cx, self.context.read(cx).value().to_string()))
+            })
             .child(rule(cx));
         match analysis {
             Analysis::Lesson {

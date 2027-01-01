@@ -20,6 +20,7 @@
 2. 打相同版本的 tag 并推送，例如 `git tag v0.3.0`，再运行 `git push origin v0.3.0`。
 3. GitHub Actions 按 `.github/workflows/release.yml` 核对 tag 与版本号，运行测试并打包。两端都成功后，`LightDict-0.3.0-windows-x64-setup.exe` 和 `LightDict-0.3.0-macos-arm64.dmg` 会出现在 GitHub Releases 的草稿里。
 4. 下载草稿中的安装包，按下面两节验证，再点发布。
+5. 正式发布后，用支持更新的旧版打开「软件更新」，核对版本、更新说明和本机安装包。草稿和预发布版不会触发提示。保留上面的标签及文件命名格式，并确认两个附件在 GitHub Releases 接口中都有 `sha256:` 开头的 `digest`，否则轻词只能引导用户前往发布页。
 
 安装包没有代码签名。Windows 会显示 SmartScreen 提示。macOS 首次打开时，需在「系统设置 → 隐私与安全性」中放行，每次升级后还要重新授予辅助功能和屏幕录制权限。
 
